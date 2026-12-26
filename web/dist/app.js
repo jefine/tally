@@ -62,6 +62,7 @@
     drawerEditMd: false,
     drawerExpanded: false,
     drawerShowAllProps: false,
+    addingRef: false,
     editingRefIdx: -1,
     captureKind: 'quick',
     resolveTargetId: null,
@@ -278,11 +279,13 @@
     let s = esc(text);
     s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
     s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+    s = s.replace(/~~([^~]+)~~/g, '<del>$1</del>');
+    s = s.replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>');
     return s;
   }
 
   function renderInteractiveMarkdown(md, itemId) {
-    if (!md || !md.trim()) return '<p class="helper-text">暂无正文内容</p>';
+    if (!md || !md.trim()) return '<p class="md-empty-hint">双击此处开始编写描述或清单…</p>';
     const lines = md.split('\n');
     const out = [];
     let taskIdx = -1;
@@ -319,12 +322,94 @@
       if (!trimmed) return;
       if (/^###\s+/.test(trimmed)) out.push(`<h3>${renderInlineMd(trimmed.replace(/^###\s+/, ''))}</h3>`);
       else if (/^##\s+/.test(trimmed)) out.push(`<h2>${renderInlineMd(trimmed.replace(/^##\s+/, ''))}</h2>`);
-      else if (/^#\s+/.test(trimmed)) out.push(`<h2>${renderInlineMd(trimmed.replace(/^#\s+/, ''))}</h2>`);
+      else if (/^#\s+/.test(trimmed)) out.push(`<h1>${renderInlineMd(trimmed.replace(/^#\s+/, ''))}</h1>`);
       else if (/^>\s+/.test(trimmed)) out.push(`<blockquote>${renderInlineMd(trimmed.replace(/^>\s+/, ''))}</blockquote>`);
       else out.push(`<p>${renderInlineMd(trimmed)}</p>`);
     });
     closeList();
     return out.join('');
+  }
+
+  function applyMdFormat(ta, action) {
+    if (!ta) return;
+    const val = ta.value;
+    const start = ta.selectionStart ?? 0;
+    const end = ta.selectionEnd ?? 0;
+    const selected = val.slice(start, end);
+
+    const inlineMap = {
+      bold: ['**', '**', '加粗文本'],
+      italic: ['*', '*', '斜体文本'],
+      strike: ['~~', '~~', '删除线文本'],
+      code: ['`', '`', 'code'],
+    };
+
+    if (inlineMap[action]) {
+      const [pre, suf, ph] = inlineMap[action];
+      if (selected.startsWith(pre) && selected.endsWith(suf) && selected.length >= pre.length + suf.length) {
+        const inner = selected.slice(pre.length, selected.length - suf.length);
+        ta.setRangeText(inner, start, end, 'select');
+      } else if (
+        start >= pre.length &&
+        val.slice(start - pre.length, start) === pre &&
+        val.slice(end, end + suf.length) === suf
+      ) {
+        ta.setRangeText(selected, start - pre.length, end + suf.length, 'select');
+      } else {
+        const content = selected || ph;
+        ta.setRangeText(pre + content + suf, start, end, 'select');
+        ta.setSelectionRange(start + pre.length, start + pre.length + content.length);
+      }
+      ta.focus();
+      return;
+    }
+
+    const linePrefixMap = {
+      h1: '# ',
+      h2: '## ',
+      h3: '### ',
+      quote: '> ',
+      ul: '- ',
+      todo: '- [ ] ',
+    };
+
+    const prefix = linePrefixMap[action];
+    if (!prefix) return;
+
+    const lineStart = val.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
+    let lineEnd = val.indexOf('\n', end);
+    if (lineEnd === -1) lineEnd = val.length;
+
+    const block = val.slice(lineStart, lineEnd);
+    const lines = block.split('\n');
+    const isHeading = action === 'h1' || action === 'h2' || action === 'h3';
+    const nextLines = lines.map((ln) => {
+      if (ln.startsWith(prefix)) return ln.slice(prefix.length);
+      if (isHeading) return prefix + ln.replace(/^#{1,6}\s+/, '');
+      if (action === 'todo') return prefix + ln.replace(/^\s*-\s+(\[[ xX]\]\s*)?/, '');
+      if (action === 'ul') return prefix + ln.replace(/^\s*-\s+(\[[ xX]\]\s*)?/, '');
+      if (action === 'quote') return prefix + ln.replace(/^>\s+/, '');
+      return prefix + ln;
+    });
+    const replaced = nextLines.join('\n');
+    ta.setRangeText(replaced, lineStart, lineEnd, 'select');
+    ta.focus();
+  }
+
+  function hideMdContextMenu() {
+    const menu = $('mdContextMenu');
+    if (menu) menu.hidden = true;
+  }
+
+  function showMdContextMenu(x, y) {
+    const menu = $('mdContextMenu');
+    if (!menu) return;
+    menu.hidden = false;
+    const rect = menu.getBoundingClientRect();
+    const maxX = Math.max(8, window.innerWidth - rect.width - 8);
+    const maxY = Math.max(8, window.innerHeight - rect.height - 8);
+    menu.style.left = `${Math.min(Math.max(8, x), maxX)}px`;
+    menu.style.top = `${Math.min(Math.max(8, y), maxY)}px`;
   }
 
   function buildObsidianMarkdown(item) {
@@ -807,7 +892,9 @@
     $('itemDrawer').setAttribute('aria-hidden', 'true');
     state.activeItem = null;
     state.drawerShowAllProps = false;
+    state.addingRef = false;
     state.editingRefIdx = -1;
+    hideMdContextMenu();
     syncBackdrop();
   }
 
@@ -818,7 +905,9 @@
       state.activeItem = detail;
       state.drawerEditMd = false;
       state.drawerShowAllProps = false;
+      state.addingRef = false;
       state.editingRefIdx = -1;
+      hideMdContextMenu();
       hideAllSheets();
       renderDrawerContent();
       $('itemDrawer').classList.add('is-open');
@@ -914,165 +1003,209 @@
         </section>`
       : '';
 
-    const refsHTML = (it.refs || []).length
-      ? `<div class="flat-list">${it.refs.map((rf, idx) => {
-          if (state.editingRefIdx === idx) {
-            return `
-              <form class="ref-edit-row" data-save-ref-form="${idx}">
-                <input type="text" class="input ref-edit-label" value="${esc(rf.label)}" maxlength="80" placeholder="显示名称（如 ob / 复盘笔记）" aria-label="链接显示名称" />
-                <input type="text" class="input input-mono ref-edit-uri" value="${esc(rf.uri)}" maxlength="500" placeholder="链接或本地路径" aria-label="链接地址" required />
-                <div class="ref-edit-actions">
-                  <button type="submit" class="btn btn-primary btn-xs">保存</button>
-                  <button type="button" class="btn btn-ghost btn-xs" data-cancel-ref-edit="1">取消</button>
-                </div>
-              </form>`;
-          }
-          const meta = detectRefMeta(rf.uri, rf.type);
-          const linkBtn = isLocalPath(rf.uri)
-            ? `<button type="button" class="flat-row-btn" data-copy-path="${esc(displayPath(rf.uri))}">${icon(meta.icon, 'icon-sm')}<span class="flat-row-title"><strong>${esc(rf.label)}</strong> · <span class="mono">${esc(displayPath(rf.uri))}</span></span></button>`
-            : `<a class="flat-row-btn" href="${esc(safeURL(rf.uri) || '#')}" ${String(rf.uri).startsWith('http') ? 'target="_blank" rel="noopener noreferrer"' : ''} style="text-decoration:none;">${icon(meta.icon, 'icon-sm')}<span class="flat-row-title"><strong>${esc(rf.label)}</strong> · <span class="mono">${esc(rf.uri)}</span></span></a>`;
-          return `
-            <div class="flat-row">
-              ${linkBtn}
-              <div class="ref-row-actions">
-                <button type="button" class="col-action-btn" data-edit-ref="${idx}" title="编辑名称或链接">${icon('edit', 'icon-sm')}</button>
-                <button type="button" class="col-action-btn" data-del-ref="${idx}" title="移除链接">${icon('x', 'icon-sm')}</button>
-              </div>
-            </div>`;
-        }).join('')}</div>`
-      : `<p class="helper-text">暂无相关链接。可挂载 Obsidian 笔记、本地路径、GitHub、网盘或任意网址，支持自定义显示名称。</p>`;
+    const refsChipsHTML = (it.refs || []).map((rf, idx) => {
+      if (state.editingRefIdx === idx) return '';
+      const meta = detectRefMeta(rf.uri, rf.type);
+      const linkEl = isLocalPath(rf.uri)
+        ? `<button type="button" class="prop-ref-link" data-copy-path="${esc(displayPath(rf.uri))}" title="${esc(displayPath(rf.uri))}">${icon(meta.icon, 'icon-sm')}<span>${esc(rf.label)}</span></button>`
+        : `<a class="prop-ref-link" href="${esc(safeURL(rf.uri) || '#')}" ${String(rf.uri).startsWith('http') ? 'target="_blank" rel="noopener noreferrer"' : ''} title="${esc(rf.uri)}">${icon(meta.icon, 'icon-sm')}<span>${esc(rf.label)}</span></a>`;
+      return `
+        <span class="prop-ref-chip">
+          ${linkEl}
+          <button type="button" class="prop-ref-act" data-edit-ref="${idx}" title="编辑名称或链接">${icon('edit', 'icon-sm')}</button>
+          <button type="button" class="prop-ref-act" data-del-ref="${idx}" title="移除链接">${icon('x', 'icon-sm')}</button>
+        </span>`;
+    }).join('');
+
+    const editingRef = state.editingRefIdx >= 0 && (it.refs || [])[state.editingRefIdx]
+      ? (it.refs || [])[state.editingRefIdx]
+      : null;
+
+    const refInlineFormHTML = editingRef
+      ? `
+        <form class="ref-edit-row" data-save-ref-form="${state.editingRefIdx}">
+          <input type="text" class="input ref-edit-label" value="${esc(editingRef.label)}" maxlength="80" placeholder="显示名称（如 ob / 复盘）" aria-label="链接显示名称" />
+          <input type="text" class="input input-mono ref-edit-uri" value="${esc(editingRef.uri)}" maxlength="500" placeholder="链接或本地路径" aria-label="链接地址" required />
+          <div class="ref-edit-actions">
+            <button type="submit" class="btn btn-primary btn-xs">保存</button>
+            <button type="button" class="btn btn-ghost btn-xs" data-cancel-ref-edit="1">取消</button>
+          </div>
+        </form>`
+      : state.addingRef
+        ? `
+          <form id="dAddRefForm" class="ref-edit-row">
+            <input id="dRefLabelInput" type="text" class="input ref-edit-label" maxlength="80" placeholder="显示名称（可选，如 ob）" />
+            <input id="dRefUriInput" type="text" class="input input-mono ref-edit-uri" maxlength="500" placeholder="粘贴网址、Obsidian 链接或本地路径" required />
+            <div class="ref-edit-actions">
+              <button type="submit" class="btn btn-primary btn-xs">添加</button>
+              <button type="button" class="btn btn-ghost btn-xs" id="dCancelAddRefBtn">取消</button>
+            </div>
+          </form>`
+        : '';
 
     const logsHTML = (it.logs || []).length
-      ? (it.logs || []).map((lg) => `
-          <div class="log-row">
-            <div class="log-meta">
-              <span class="mono">${esc(lg.created_at)}</span>
-              <span class="badge ${lg.actor === 'ai' ? 'badge-teal' : lg.actor === 'system' ? 'badge-neutral' : 'badge-amber'}">${esc(lg.actor)}</span>
-              ${lg.evidence ? `<span class="mono">${esc(lg.evidence)}</span>` : ''}
-            </div>
-            <div class="log-text">${esc(lg.text)}</div>
-          </div>`).join('')
+      ? (it.logs || []).map((lg) => {
+          const actorBadge = lg.actor === 'ai'
+            ? `<span class="badge badge-teal">AI</span>`
+            : lg.actor === 'system'
+              ? `<span class="badge badge-neutral">系统</span>`
+              : '';
+          return `
+            <div class="log-row">
+              <div class="log-meta">
+                <span class="mono">${esc(lg.created_at)}</span>
+                ${actorBadge}
+                ${lg.evidence ? `<span class="mono">${esc(lg.evidence)}</span>` : ''}
+              </div>
+              <div class="log-text">${esc(lg.text)}</div>
+            </div>`;
+        }).join('')
       : `<p class="helper-text">暂无活动记录</p>`;
 
     $('drawerBody').innerHTML = `
-      <section class="drawer-section drawer-header-block">
-        <div class="label-row">
-          <div class="card-badges">
-            ${it.needs_review ? `<span class="badge badge-teal">待审核</span>` : ''}
-            ${it.is_stale ? `<span class="badge badge-amber">${it.stale_days} 天未动</span>` : ''}
-            ${it.is_overdue ? `<span class="badge badge-danger">已逾期</span>` : ''}
-          </div>
-          <div style="display:flex;gap:6px;">
-            ${it.needs_review ? `<button type="button" class="btn btn-primary btn-sm" id="dConfirmReviewBtn">确认收入</button>` : ''}
-            ${!isArchived ? `<button type="button" class="btn btn-secondary btn-sm" id="dDoneBtn">${it.kind === 'quick' && it.repeat ? '完成本期' : it.kind === 'issue' ? '标记解决' : '归档'}</button>` : ''}
-          </div>
-        </div>
-        <input id="dTitleInput" type="text" class="drawer-title-input" value="${esc(it.title)}" maxlength="200" aria-label="标题" />
-
-        <div class="prop-table" aria-label="卡片属性">
-          <div class="prop-row">
-            <label class="prop-key" for="dDueAtInput">${icon('clock', 'icon-sm')}<span>提醒时间</span></label>
-            <div class="prop-val prop-val-due">
-              <input id="dDueAtInput" type="datetime-local" class="prop-input input-mono" value="${esc(dueAtToLocalInput(it.due_at))}" />
-              <div class="quick-time-row">
-                <button type="button" class="mini-chip" data-d-due="1h">1h</button>
-                <button type="button" class="mini-chip" data-d-due="tmr9">明早</button>
-                <button type="button" class="mini-chip" data-d-due="3d">3天</button>
-                <button type="button" class="mini-chip" data-d-due="10d">10天</button>
-                ${it.due_at ? `<button type="button" class="mini-chip" data-d-due="clear">清除</button>` : ''}
-              </div>
+      <div class="drawer-main">
+        <section class="drawer-section drawer-header-block">
+          <div class="label-row">
+            <div class="card-badges">
+              ${it.needs_review ? `<span class="badge badge-teal">待审核</span>` : ''}
+              ${it.is_stale ? `<span class="badge badge-amber">${it.stale_days} 天未动</span>` : ''}
+              ${it.is_overdue ? `<span class="badge badge-danger">已逾期</span>` : ''}
+            </div>
+            <div style="display:flex;gap:6px;">
+              ${it.needs_review ? `<button type="button" class="btn btn-primary btn-sm" id="dConfirmReviewBtn">确认收入</button>` : ''}
+              ${!isArchived ? `<button type="button" class="btn btn-secondary btn-sm" id="dDoneBtn">${it.kind === 'quick' && it.repeat ? '完成本期' : it.kind === 'issue' ? '标记解决' : '归档'}</button>` : ''}
             </div>
           </div>
+          <input id="dTitleInput" type="text" class="drawer-title-input" value="${esc(it.title)}" maxlength="200" aria-label="标题" />
 
-          <div class="prop-row">
-            <label class="prop-key" for="dWaitingInput">${icon('alert', 'icon-sm')}<span>等待回复</span></label>
-            <div class="prop-val">
-              <input id="dWaitingInput" type="text" class="prop-input" value="${esc(it.waiting_on)}" placeholder="空" />
+          <div class="prop-table" aria-label="卡片属性">
+            <div class="prop-row">
+              <label class="prop-key" for="dDueAtInput">${icon('clock', 'icon-sm')}<span>提醒时间</span></label>
+              <div class="prop-val prop-val-due">
+                <input id="dDueAtInput" type="datetime-local" class="prop-input input-mono" value="${esc(dueAtToLocalInput(it.due_at))}" />
+                <div class="quick-time-row">
+                  <button type="button" class="mini-chip" data-d-due="1h">1h</button>
+                  <button type="button" class="mini-chip" data-d-due="tmr9">明早</button>
+                  <button type="button" class="mini-chip" data-d-due="3d">3天</button>
+                  <button type="button" class="mini-chip" data-d-due="10d">10天</button>
+                  ${it.due_at ? `<button type="button" class="mini-chip" data-d-due="clear">清除</button>` : ''}
+                </div>
+              </div>
             </div>
-          </div>
 
-          ${showSource ? `
             <div class="prop-row">
-              <label class="prop-key" for="dSourceInput">${icon('box', 'icon-sm')}<span>来源</span></label>
+              <label class="prop-key" for="dWaitingInput">${icon('alert', 'icon-sm')}<span>等待回复</span></label>
               <div class="prop-val">
-                <input id="dSourceInput" type="text" list="dSourceList" class="prop-input" value="${esc(it.source)}" placeholder="空" />
+                <input id="dWaitingInput" type="text" class="prop-input" value="${esc(it.waiting_on)}" placeholder="空" />
               </div>
-            </div>` : ''}
+            </div>
 
-          ${showPerson ? `
-            <div class="prop-row">
-              <label class="prop-key" for="dPersonInput">${icon('user', 'icon-sm')}<span>联系人</span></label>
-              <div class="prop-val">
-                <input id="dPersonInput" type="text" list="dPersonList" class="prop-input" value="${esc(it.person)}" placeholder="空" />
-              </div>
-            </div>` : ''}
-
-          ${parentRow}
-          ${repeatRow}
-
-          ${showResolution ? `
             <div class="prop-row prop-row-top">
-              <label class="prop-key" for="dResolutionInput">${icon('check', 'icon-sm')}<span>解决结论</span></label>
-              <div class="prop-val">
-                <textarea id="dResolutionInput" class="prop-input prop-textarea" rows="2" placeholder="记录最终处理结论，归档后可直接搜索">${esc(it.resolution)}</textarea>
+              <span class="prop-key">${icon('link', 'icon-sm')}<span>相关链接</span></span>
+              <div class="prop-val prop-val-refs">
+                <div class="prop-refs-wrap">
+                  ${refsChipsHTML}
+                  <button type="button" id="dStartAddRefBtn" class="mini-chip prop-add-ref-btn">+ 添加链接</button>
+                </div>
+                ${refInlineFormHTML}
               </div>
-            </div>` : ''}
+            </div>
 
-          <div class="prop-foot">
-            <button type="button" id="dTogglePropsBtn" class="btn btn-ghost btn-xs prop-more-btn">
-              ${showAll ? '收起空属性' : `+ 更多属性${hiddenPropCount > 0 ? `（${hiddenPropCount}）` : ''}`}
-            </button>
-            <span class="helper-text mono">更新于 ${esc(it.updated_at)}</span>
+            ${showSource ? `
+              <div class="prop-row">
+                <label class="prop-key" for="dSourceInput">${icon('box', 'icon-sm')}<span>来源</span></label>
+                <div class="prop-val">
+                  <input id="dSourceInput" type="text" list="dSourceList" class="prop-input" value="${esc(it.source)}" placeholder="空" />
+                </div>
+              </div>` : ''}
+
+            ${showPerson ? `
+              <div class="prop-row">
+                <label class="prop-key" for="dPersonInput">${icon('user', 'icon-sm')}<span>联系人</span></label>
+                <div class="prop-val">
+                  <input id="dPersonInput" type="text" list="dPersonList" class="prop-input" value="${esc(it.person)}" placeholder="空" />
+                </div>
+              </div>` : ''}
+
+            ${parentRow}
+            ${repeatRow}
+
+            ${showResolution ? `
+              <div class="prop-row prop-row-top">
+                <label class="prop-key" for="dResolutionInput">${icon('check', 'icon-sm')}<span>解决结论</span></label>
+                <div class="prop-val">
+                  <textarea id="dResolutionInput" class="prop-input prop-textarea" rows="2" placeholder="记录最终处理结论，归档后可直接搜索">${esc(it.resolution)}</textarea>
+                </div>
+              </div>` : ''}
+
+            <div class="prop-foot">
+              <button type="button" id="dTogglePropsBtn" class="btn btn-ghost btn-xs prop-more-btn">
+                ${showAll ? '收起空属性' : `+ 更多属性${hiddenPropCount > 0 ? `（${hiddenPropCount}）` : ''}`}
+              </button>
+              <span class="helper-text mono">更新于 ${esc(it.updated_at)}</span>
+            </div>
           </div>
-        </div>
 
-        <datalist id="dPersonList">${knownPersons.map((p) => `<option value="${esc(p)}"></option>`).join('')}</datalist>
-        <datalist id="dSourceList">${knownSources.map((s) => `<option value="${esc(s)}"></option>`).join('')}</datalist>
-      </section>
+          <datalist id="dPersonList">${knownPersons.map((p) => `<option value="${esc(p)}"></option>`).join('')}</datalist>
+          <datalist id="dSourceList">${knownSources.map((s) => `<option value="${esc(s)}"></option>`).join('')}</datalist>
+        </section>
 
-      <section class="drawer-section">
-        <div class="label-row">
-          <h3 class="section-heading">描述与清单</h3>
-          <div style="display:flex;gap:4px;">
-            <button type="button" class="btn btn-ghost btn-xs" id="dCopyMdBtn">${icon('copy', 'icon-sm')}复制内容</button>
-            <button type="button" class="btn btn-ghost btn-xs" id="dCopyObsBtn">${icon('note', 'icon-sm')}导出为 Markdown</button>
-            <button type="button" class="btn btn-secondary btn-xs" id="dToggleMdBtn">${state.drawerEditMd ? '预览' : '编辑'}</button>
+        <section class="drawer-section drawer-content-section">
+          <div class="label-row">
+            <h3 class="section-heading">描述与清单</h3>
+            <div style="display:flex;gap:4px;">
+              <button type="button" class="btn btn-ghost btn-xs" id="dCopyMdBtn">${icon('copy', 'icon-sm')}复制内容</button>
+              <button type="button" class="btn btn-ghost btn-xs" id="dCopyObsBtn">${icon('note', 'icon-sm')}导出 Markdown</button>
+              <button type="button" class="btn btn-secondary btn-xs" id="dToggleMdBtn">${state.drawerEditMd ? '预览' : '编辑'}</button>
+            </div>
           </div>
-        </div>
-        ${state.drawerEditMd
-          ? `<textarea id="dMdTextarea" class="textarea" rows="7">${esc(it.markdown)}</textarea>
-             <div style="display:flex;justify-content:flex-end;gap:6px;">
-               <button type="button" class="btn btn-primary btn-sm" id="dSaveMdBtn">保存描述</button>
-             </div>`
-          : `<div class="md-body">${renderInteractiveMarkdown(it.markdown, it.id)}</div>`
-        }
-        ${it.kind === 'project' ? `
-          <form id="dAddSubtaskForm" class="inline-add-row">
-            <input id="dSubtaskInput" type="text" class="input" placeholder="添加子任务（开头加 ⚡ 可标记为待讨论）" />
-            <button type="submit" class="btn btn-secondary btn-sm">添加</button>
-          </form>` : ''}
-      </section>
+          ${state.drawerEditMd
+            ? `<div class="md-editor-wrap">
+                 <div class="md-toolbar" role="toolbar" aria-label="Markdown 格式工具栏">
+                   <button type="button" class="md-tb-btn mono" data-md-fmt="h1" title="一级标题">H1</button>
+                   <button type="button" class="md-tb-btn mono" data-md-fmt="h2" title="二级标题">H2</button>
+                   <button type="button" class="md-tb-btn mono" data-md-fmt="h3" title="三级标题">H3</button>
+                   <span class="md-tb-sep" aria-hidden="true"></span>
+                   <button type="button" class="md-tb-btn" data-md-fmt="bold" title="加粗 (Ctrl+B)"><strong>B</strong></button>
+                   <button type="button" class="md-tb-btn" data-md-fmt="italic" title="斜体 (Ctrl+I)"><em>I</em></button>
+                   <button type="button" class="md-tb-btn" data-md-fmt="strike" title="删除线"><del>S</del></button>
+                   <button type="button" class="md-tb-btn mono" data-md-fmt="code" title="行内代码">&lt;/&gt;</button>
+                   <span class="md-tb-sep" aria-hidden="true"></span>
+                   <button type="button" class="md-tb-btn" data-md-fmt="todo" title="待办清单">☐ 清单</button>
+                   <button type="button" class="md-tb-btn" data-md-fmt="ul" title="无序列表">• 列表</button>
+                   <button type="button" class="md-tb-btn" data-md-fmt="quote" title="引用块">“ 引用</button>
+                 </div>
+                 <textarea id="dMdTextarea" class="textarea md-textarea" rows="8" placeholder="支持 Markdown；选中文字可右键切换格式，Ctrl+Enter 保存">${esc(it.markdown)}</textarea>
+                 <div class="md-editor-foot">
+                   <span class="helper-text">选中文字右键可快速排版 · Ctrl+Enter 保存</span>
+                   <div style="display:flex;gap:6px;">
+                     <button type="button" class="btn btn-ghost btn-sm" id="dCancelMdBtn">取消</button>
+                     <button type="button" class="btn btn-primary btn-sm" id="dSaveMdBtn">保存</button>
+                   </div>
+                 </div>
+               </div>`
+            : `<div id="dMdPreview" class="md-body md-body-editable" title="双击编辑">${renderInteractiveMarkdown(it.markdown, it.id)}</div>`
+          }
+          ${it.kind === 'project' ? `
+            <form id="dAddSubtaskForm" class="inline-add-row">
+              <input id="dSubtaskInput" type="text" class="input" placeholder="添加子任务（开头加 ⚡ 可标记为待讨论）" />
+              <button type="submit" class="btn btn-secondary btn-sm">添加</button>
+            </form>` : ''}
+        </section>
+      </div>
 
-      ${childrenHTML}
+      <div class="drawer-side">
+        ${childrenHTML}
 
-      <section class="drawer-section">
-        <h3 class="section-heading">相关链接</h3>
-        ${refsHTML}
-        <form id="dAddRefForm" class="ref-add-form">
-          <input id="dRefLabelInput" type="text" class="input ref-add-label" maxlength="80" placeholder="显示名称（可选，如 ob）" />
-          <input id="dRefUriInput" type="text" class="input input-mono ref-add-uri" maxlength="500" placeholder="粘贴网址、Obsidian 链接或本地路径" required />
-          <button type="submit" class="btn btn-secondary btn-sm">添加</button>
-        </form>
-      </section>
-
-      <section class="drawer-section">
-        <h3 class="section-heading">活动记录</h3>
-        <form id="dAddLogForm" class="inline-add-row">
-          <input id="dLogTextInput" type="text" class="input" placeholder="添加一条进展备注…" required />
-          <button type="submit" class="btn btn-secondary btn-sm">发送</button>
-        </form>
-        <div class="flat-list">${logsHTML}</div>
-      </section>
+        <section class="drawer-section">
+          <h3 class="section-heading">活动记录</h3>
+          <form id="dAddLogForm" class="inline-add-row">
+            <input id="dLogTextInput" type="text" class="input" placeholder="添加一条进展备注…" required />
+            <button type="submit" class="btn btn-secondary btn-sm">发送</button>
+          </form>
+          <div class="flat-list">${logsHTML}</div>
+        </section>
+      </div>
     `;
 
     bindDrawerDynamicEvents(it);
@@ -1160,14 +1293,80 @@
 
     $('dToggleMdBtn')?.addEventListener('click', () => {
       state.drawerEditMd = !state.drawerEditMd;
+      hideMdContextMenu();
+      renderDrawerContent();
+      if (state.drawerEditMd) $('dMdTextarea')?.focus();
+    });
+
+    $('dCancelMdBtn')?.addEventListener('click', () => {
+      state.drawerEditMd = false;
+      hideMdContextMenu();
       renderDrawerContent();
     });
 
-    $('dSaveMdBtn')?.addEventListener('click', async () => {
-      await api(`/api/items/${encodeURIComponent(it.id)}`, { method: 'PATCH', body: { markdown: $('dMdTextarea').value } });
+    $('dMdPreview')?.addEventListener('dblclick', (e) => {
+      if (e.target.closest('input[type="checkbox"], a, button')) return;
+      state.drawerEditMd = true;
+      renderDrawerContent();
+      const ta = $('dMdTextarea');
+      if (ta) {
+        ta.focus();
+        ta.setSelectionRange(ta.value.length, ta.value.length);
+      }
+    });
+
+    const saveMarkdown = async () => {
+      const ta = $('dMdTextarea');
+      if (!ta) return;
+      hideMdContextMenu();
+      await api(`/api/items/${encodeURIComponent(it.id)}`, { method: 'PATCH', body: { markdown: ta.value } });
       state.drawerEditMd = false;
-      showToast('正文已保存');
+      showToast('描述已保存');
       await refreshAll();
+    };
+
+    $('dSaveMdBtn')?.addEventListener('click', saveMarkdown);
+
+    $('drawerBody').querySelectorAll('.md-toolbar [data-md-fmt]').forEach((btn) => {
+      btn.addEventListener('mousedown', (e) => e.preventDefault());
+      btn.addEventListener('click', () => {
+        applyMdFormat($('dMdTextarea'), btn.dataset.mdFmt);
+      });
+    });
+
+    $('dMdTextarea')?.addEventListener('keydown', (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+        e.preventDefault();
+        saveMarkdown();
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && !e.altKey) {
+        const k = e.key.toLowerCase();
+        if (k === 'b') { e.preventDefault(); applyMdFormat(e.target, 'bold'); }
+        else if (k === 'i') { e.preventDefault(); applyMdFormat(e.target, 'italic'); }
+        else if (k === 'e') { e.preventDefault(); applyMdFormat(e.target, 'code'); }
+        else if (e.shiftKey && k === 'x') { e.preventDefault(); applyMdFormat(e.target, 'strike'); }
+      }
+    });
+
+    $('dMdTextarea')?.addEventListener('contextmenu', (e) => {
+      const ta = e.target;
+      if (ta.selectionStart !== ta.selectionEnd || ta.value.trim().length > 0) {
+        e.preventDefault();
+        showMdContextMenu(e.clientX, e.clientY);
+      }
+    });
+
+    $('dStartAddRefBtn')?.addEventListener('click', () => {
+      state.editingRefIdx = -1;
+      state.addingRef = !state.addingRef;
+      renderDrawerContent();
+      if (state.addingRef) $('dRefUriInput')?.focus();
+    });
+
+    $('dCancelAddRefBtn')?.addEventListener('click', () => {
+      state.addingRef = false;
+      renderDrawerContent();
     });
 
     $('dCopyMdBtn')?.addEventListener('click', () => copyText(it.markdown || it.title, '已复制正文'));
@@ -1198,12 +1397,14 @@
       const meta = detectRefMeta(uri);
       const label = $('dRefLabelInput').value.trim() || suggestRefLabel(uri);
       await api(`/api/items/${encodeURIComponent(it.id)}/refs`, { method: 'POST', body: { type: meta.type, label, uri } });
+      state.addingRef = false;
       showToast('已添加相关链接');
       await refreshAll();
     });
 
     $('drawerBody').querySelectorAll('[data-edit-ref]').forEach((btn) => {
       btn.addEventListener('click', () => {
+        state.addingRef = false;
         state.editingRefIdx = Number(btn.dataset.editRef);
         renderDrawerContent();
         $('drawerBody').querySelector('.ref-edit-label')?.focus();
@@ -1849,6 +2050,16 @@
     });
 
     $('backdrop').addEventListener('click', closeAllOverlays);
+    $('mdContextMenu')?.addEventListener('mousedown', (e) => e.preventDefault());
+    $('mdContextMenu')?.addEventListener('click', (e) => {
+      const item = e.target.closest('[data-md-fmt]');
+      if (!item) return;
+      applyMdFormat($('dMdTextarea'), item.dataset.mdFmt);
+      hideMdContextMenu();
+    });
+    document.addEventListener('click', (e) => {
+      if (!e.target.closest('#mdContextMenu')) hideMdContextMenu();
+    });
     $('drawerExpandBtn').addEventListener('click', () => {
       state.drawerExpanded = !state.drawerExpanded;
       syncDrawerExpandUI();
