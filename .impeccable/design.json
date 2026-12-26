@@ -1,0 +1,75 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-26T15:55:00Z",
+  "title": "Design System: Tally",
+  "extensions": {
+    "colorMeta": {
+      "canvas-ground": { "role": "neutral", "displayName": "Mineral Slate Ground", "canonical": "#F0F2F4", "tonalRamp": ["#151B20","#2D363F","#48545F","#657380","#8B97A3","#B6C0CA","#D9DFE5","#F0F2F4"] },
+      "surface-card": { "role": "neutral", "displayName": "Clean Card Sheet", "canonical": "#FFFFFF", "tonalRamp": ["#1F2429","#3B444E","#586571","#788693","#9AA6B2","#C0C9D2","#E3E8ED","#FFFFFF"] },
+      "accent-teal": { "role": "primary", "displayName": "Deep Petrol Teal", "canonical": "#0F5C63", "tonalRamp": ["#06282B","#0B464C","#0F5C63","#1D7780","#35969E","#5DB2B9","#A1D5D9","#E4F2F3"] },
+      "issue-ink": { "role": "secondary", "displayName": "Field Issue Amber", "canonical": "#784B0D", "tonalRamp": ["#3B2406","#5E3A0A","#784B0D","#A16818","#C9913B","#DEC291","#F2DFC0","#FDF7EC"] }
+    },
+    "typographyMeta": {
+      "auth": { "displayName": "Auth Title", "purpose": "Login card heading." },
+      "title": { "displayName": "Title", "purpose": "Brand wordmark and sheet/drawer headings." },
+      "heading": { "displayName": "Heading", "purpose": "Column headings and major section headers." },
+      "body": { "displayName": "Body", "purpose": "Card titles, markdown prose, timeline logs, form controls." },
+      "control": { "displayName": "Control", "purpose": "Buttons, inputs, search field, and tabs." },
+      "label": { "displayName": "Label", "purpose": "Filter chips, badges, metadata tags." },
+      "micro": { "displayName": "Micro", "purpose": "Compact counters, keyboard hint, and preset chips." },
+      "mono": { "displayName": "Mono", "purpose": "Item IDs, timestamps, file paths, backup filenames, and 2FA codes." }
+    },
+    "shadows": [
+      { "name": "overlay-lift", "value": "0 18px 48px rgba(21, 27, 32, 0.16)", "purpose": "Drawers, modals, and floating toast notifications only." }
+    ],
+    "motion": [
+      { "name": "ease-out-ledger", "value": "cubic-bezier(0.22, 1, 0.36, 1)", "purpose": "160ms transitions for drawers, tabs, and state feedback." }
+    ],
+    "breakpoints": [
+      { "name": "sm", "value": "640px" },
+      { "name": "md", "value": "768px" },
+      { "name": "lg", "value": "1024px" },
+      { "name": "xl", "value": "1280px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Main action trigger in header and drawer forms.",
+      "html": "<button class=\"ds-btn-primary\">记一条</button>",
+      "css": ".ds-btn-primary{background:#0F5C63;color:#FFFFFF;border:1px solid #0F5C63;border-radius:6px;padding:6px 12px;font-size:13px;font-weight:500;cursor:pointer;transition:background 160ms cubic-bezier(0.22,1,0.36,1);}.ds-btn-primary:hover{background:#0B464C;}.ds-btn-primary:focus-visible{outline:2px solid #0F5C63;outline-offset:2px;}"
+    },
+    {
+      "name": "Filter Chip",
+      "kind": "chip",
+      "refersTo": "chip-filter",
+      "description": "Quick/Issue/Project/Review top filter pills.",
+      "html": "<button class=\"ds-chip is-active\">现场反馈</button>",
+      "css": ".ds-chip{background:#FFFFFF;color:#48545F;border:1px solid #D2D8DE;border-radius:9999px;padding:4px 11px;font-size:12px;font-weight:500;cursor:pointer;}.ds-chip.is-active{background:#0F5C63;border-color:#0F5C63;color:#FFFFFF;}"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Field Ledger",
+    "overview": "Tally is an Operate-mode personal work control plane designed to feel like a calm, crisp mineral-slate engineering ledger rather than a noisy SaaS kanban.",
+    "keyCharacteristics": [
+      "Offline-first self-hosted typography and unified crisp stroke SVG icons.",
+      "Cool mineral-slate ground paired with crisp hairline-framed white cards.",
+      "Single disciplined primary accent (Deep Petrol Teal)."
+    ],
+    "rules": [
+      { "name": "The Restrained Ink Rule", "body": "Color serves status and action only — never decoration.", "section": "colors" },
+      { "name": "The Single-Elevation Rule", "body": "Resting cards declare depth strictly with a 1px hairline border.", "section": "elevation" }
+    ],
+    "dos": [
+      "Do use unified outline SVG icons everywhere.",
+      "Do enforce tabular-nums on IDs, counters, due dates, and TOTP codes."
+    ],
+    "donts": [
+      "Don't use one-sided colored accent bars on rounded cards.",
+      "Don't use emoji characters as UI icons.",
+      "Don't load external CDNs."
+    ]
+  }
+}

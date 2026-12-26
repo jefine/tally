@@ -1,0 +1,15 @@
+# Build outputs
+dist/
+
+# Local runtime data & secrets
+*.db
+*.db-wal
+*.db-shm
+.agent_token
+backups/
+data/
+
+# Local agent harness installs & editor files
+.gemini/
+.DS_Store
+*.tmp

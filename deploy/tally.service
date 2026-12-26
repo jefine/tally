@@ -1,0 +1,39 @@
+[Unit]
+Description=Tally Personal Work Control Plane
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=tally
+Group=tally
+WorkingDirectory=/opt/tally
+ExecStart=/opt/tally/tally-linux-amd64
+Restart=on-failure
+RestartSec=3
+
+# Core configuration
+Environment=TALLY_HOST=127.0.0.1
+Environment=TALLY_PORT=8787
+Environment=TALLY_DB_PATH=/opt/tally/data/tally.db
+Environment=TALLY_TZ=Asia/Shanghai
+Environment=TALLY_BACKUP_DIR=/opt/tally/data/backups
+Environment=TALLY_BACKUP_KEEP=14
+Environment=TALLY_TRUST_PROXY=true
+# Optional public base URL used in push notification deep links
+# Environment=TALLY_BASE_URL=https://tally.yourdomain.com
+# Optional fixed Agent Bearer Token (auto-generated into .agent_token if omitted)
+# Environment=TALLY_AGENT_TOKEN=tally_replace_with_long_random_hex
+# Optional human password (leave unset to rely on TOTP 2FA only)
+# Environment=TALLY_HUMAN_TOKEN=
+# Optional fixed Base32 TOTP 2FA secret (overrides UI toggle when set)
+# Environment=TALLY_2FA_SECRET=
+
+# Hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/opt/tally
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
