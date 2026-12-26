@@ -1,0 +1,17 @@
+{
+  "name": "Tally — 个人工作记录本",
+  "short_name": "Tally",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F0F2F4",
+  "theme_color": "#0F5C63",
+  "description": "轻量自托管个人工作控制面：琐事催办、现场反馈、主线项目与外部入口指针",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

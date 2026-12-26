@@ -1,5 +1,5 @@
-# Build outputs
-dist/
+# Build outputs (root only; keep web/dist/ tracked for //go:embed)
+/dist/
 
 # Local runtime data & secrets
 *.db

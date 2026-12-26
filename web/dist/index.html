@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="description" content="Tally 个人工作记录本：轻量自托管工作控制面，统一管理琐事催办、现场问题反馈与跨天推进项目。" />
+  <meta name="theme-color" content="#0F5C63" />
+  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+  <link rel="manifest" href="/manifest.json" />
+  <title>Tally — 个人工作记录本</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- Auth Gate Overlay (shown only when 2FA or optional password is active and unauthenticated) -->
+  <div id="authGate" class="auth-gate" hidden>
+    <main class="auth-card" aria-labelledby="authHeading">
+      <div class="auth-brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <h1 id="authHeading" class="auth-title">Tally</h1>
+      </div>
+      <p id="authDesc" class="auth-desc">请输入验证码以访问工作记录本。验证后本设备将签发长期免登令牌。</p>
+      <form id="authLoginForm" class="auth-form" autocomplete="off">
+        <div id="authPasswordGroup" class="field-group" hidden>
+          <label for="authPasswordInput" class="field-label">访问口令</label>
+          <input id="authPasswordInput" type="password" class="input" placeholder="输入访问口令" autocomplete="current-password" />
+        </div>
+        <div id="authTotpGroup" class="field-group" hidden>
+          <label for="authTotpInput" class="field-label">6 位动态验证码</label>
+          <input id="authTotpInput" type="text" inputmode="numeric" maxlength="6" pattern="[0-9\s]{6,8}" class="input input-mono input-totp" placeholder="000000" autocomplete="one-time-code" />
+        </div>
+        <div class="field-group">
+          <label for="authLabelInput" class="field-label">设备备注（可选）</label>
+          <input id="authLabelInput" type="text" class="input" maxlength="60" placeholder="例如：主力手机 / 办公电脑" />
+        </div>
+        <p id="authError" class="form-error" role="alert" hidden></p>
+        <button id="authSubmitBtn" type="submit" class="btn btn-primary btn-block">验证并进入</button>
+      </form>
+    </main>
+  </div>
+
+  <!-- Main Application Shell -->
+  <div id="appShell" class="app-shell">
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand-group">
+          <span class="brand-mark" aria-hidden="true"></span>
+          <h1 class="brand-title">Tally</h1>
+          <span id="headerDate" class="header-meta mono"></span>
+          <span class="header-sep" aria-hidden="true"></span>
+          <span id="headerSummary" class="header-summary"></span>
+        </div>
+
+        <div class="topbar-actions">
+          <div class="search-wrap" role="search">
+            <span class="search-icon" id="searchIconSlot" aria-hidden="true"></span>
+            <input id="globalSearchInput" type="search" class="search-input" placeholder="搜索标题、客户、历史方案…" aria-label="全局搜索（含已归档）" autocomplete="off" />
+            <kbd class="search-kbd mono" aria-hidden="true">/</kbd>
+          </div>
+
+          <button id="newItemBtn" type="button" class="btn btn-primary">
+            <span id="newItemIconSlot" class="btn-icon" aria-hidden="true"></span>
+            <span>记一条</span>
+          </button>
+
+          <button id="settingsBtn" type="button" class="btn btn-ghost icon-btn" title="设置" aria-label="设置"></button>
+          <button id="themeBtn" type="button" class="btn btn-ghost icon-btn" title="切换浅色/深色主题" aria-label="切换浅色/深色主题"></button>
+          <button id="logoutBtn" type="button" class="btn btn-ghost icon-btn" title="退出登录" aria-label="退出登录" hidden></button>
+        </div>
+      </div>
+
+      <!-- Filter Strip -->
+      <div class="filterbar-inner">
+        <nav class="filter-pills" aria-label="按条目类型筛选">
+          <button type="button" class="chip is-active" data-filter="all">全部</button>
+          <button type="button" class="chip" data-filter="quick">琐事催办</button>
+          <button type="button" class="chip" data-filter="issue">现场反馈</button>
+          <button type="button" class="chip" data-filter="project">推进项目</button>
+          <button type="button" class="chip" data-filter="review">待确认 <span id="reviewCountBadge" class="chip-count mono">0</span></button>
+        </nav>
+
+        <div class="filterbar-right">
+          <span id="stagedBanner" class="staged-badge" hidden></span>
+          <button id="addColBtn" type="button" class="btn btn-ghost btn-sm">
+            <span id="addColIconSlot" class="btn-icon" aria-hidden="true"></span>
+            <span>新增列</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main class="main-container">
+      <!-- Live Search Results View (replaces board while searching so archived resolutions stand out) -->
+      <section id="searchResultsSection" class="search-results" hidden aria-label="搜索结果">
+        <div class="section-bar">
+          <h2 id="searchResultsTitle" class="section-heading">搜索结果</h2>
+          <button id="clearSearchBtn" type="button" class="btn btn-ghost btn-sm">退出搜索</button>
+        </div>
+        <div id="searchResultsList" class="search-results-grid"></div>
+      </section>
+
+      <!-- Collapsible Morning Briefing Strip -->
+      <section id="briefingSection" class="briefing-panel" aria-labelledby="briefingHeading">
+        <div class="briefing-head">
+          <h2 id="briefingHeading" class="section-heading">
+            <span id="briefingIconSlot" class="inline-icon" aria-hidden="true"></span>
+            <span>此刻速览</span>
+          </h2>
+          <div class="briefing-actions">
+            <span id="briefingMeta" class="briefing-meta mono"></span>
+            <button id="toggleBriefingBtn" type="button" class="btn btn-ghost btn-sm">收起</button>
+          </div>
+        </div>
+        <div id="briefingGrid" class="briefing-grid"></div>
+      </section>
+
+      <!-- Mobile Single-Column Tab Strip -->
+      <nav id="mobileColTabs" class="mobile-col-tabs" aria-label="移动端列切换"></nav>
+
+      <!-- Active Dynamic Columns -->
+      <section id="activeColumnsGrid" class="columns-grid" aria-label="工作列"></section>
+
+      <!-- Folded Special Columns (Future & Archive) -->
+      <section id="foldedColumnsGrid" class="folded-grid" aria-label="折叠列"></section>
+    </main>
+
+    <!-- Mobile Quick Capture FAB -->
+    <button id="mobileFab" type="button" class="fab" aria-label="记一条"></button>
+  </div>
+
+  <!-- Shared Backdrop -->
+  <div id="backdrop" class="backdrop" hidden></div>
+
+  <!-- Item Detail Drawer -->
+  <aside id="itemDrawer" class="drawer" aria-label="条目详情" aria-hidden="true">
+    <div class="drawer-head">
+      <div class="drawer-head-left">
+        <span id="drawerId" class="item-id mono"></span>
+        <select id="drawerColSelect" class="select select-sm" aria-label="所在列"></select>
+        <select id="drawerKindSelect" class="select select-sm" aria-label="条目类型">
+          <option value="quick">琐事</option>
+          <option value="issue">现场问题</option>
+          <option value="project">项目</option>
+        </select>
+      </div>
+      <div class="drawer-head-right">
+        <button id="drawerDeleteBtn" type="button" class="btn btn-ghost icon-btn btn-danger-ghost" title="删除条目" aria-label="删除条目"></button>
+        <button id="closeDrawerBtn" type="button" class="btn btn-ghost icon-btn" title="关闭详情" aria-label="关闭详情"></button>
+      </div>
+    </div>
+
+    <div id="drawerBody" class="drawer-body"></div>
+  </aside>
+
+  <!-- Quick Capture Modal / Bottom Sheet -->
+  <div id="captureSheet" class="sheet" role="dialog" aria-modal="true" aria-labelledby="captureHeading" hidden>
+    <div class="sheet-head">
+      <h2 id="captureHeading" class="section-heading">记一条</h2>
+      <button id="closeCaptureBtn" type="button" class="btn btn-ghost icon-btn" aria-label="关闭"></button>
+    </div>
+    <form id="captureForm" class="sheet-body">
+      <div class="kind-segment" role="radiogroup" aria-label="选择类型">
+        <button type="button" class="segment-btn is-active" data-kind="quick">琐事 / 催办</button>
+        <button type="button" class="segment-btn" data-kind="issue">现场问题</button>
+        <button type="button" class="segment-btn" data-kind="project">推进项目</button>
+      </div>
+
+      <div class="field-group">
+        <label for="capTitle" class="field-label">标题</label>
+        <input id="capTitle" type="text" class="input" maxlength="200" required placeholder="简明写下要做的事或问题现象" />
+      </div>
+
+      <div id="capSourceGroup" class="field-group" hidden>
+        <label for="capSource" class="field-label">客户 / 工厂 / 产线来源</label>
+        <input id="capSource" type="text" class="input" maxlength="100" placeholder="例如：华东A厂 / 3号机" />
+      </div>
+
+      <div class="field-row">
+        <div class="field-group">
+          <label for="capColSelect" class="field-label">放入列</label>
+          <select id="capColSelect" class="select"></select>
+        </div>
+        <div id="capParentGroup" class="field-group">
+          <label for="capParentSelect" class="field-label">关联项目（可选）</label>
+          <select id="capParentSelect" class="select"></select>
+        </div>
+      </div>
+
+      <div class="field-row">
+        <div class="field-group">
+          <label for="capPerson" class="field-label">关联人（催办对象）</label>
+          <input id="capPerson" type="text" class="input" maxlength="60" placeholder="例如：张总 / 李工" />
+        </div>
+        <div class="field-group">
+          <label for="capWaiting" class="field-label">外部卡点（waiting_on）</label>
+          <input id="capWaiting" type="text" class="input" maxlength="80" placeholder="例如：等老王回传日志" />
+        </div>
+      </div>
+
+      <div class="field-group">
+        <div class="label-row">
+          <label for="capDueAt" class="field-label">计划提醒时间（用于主动推送）</label>
+          <div class="quick-time-row">
+            <button type="button" class="mini-chip" data-due-preset="1h">1小时后</button>
+            <button type="button" class="mini-chip" data-due-preset="tmr9">明天 09:00</button>
+            <button type="button" class="mini-chip" data-due-preset="tmr15">明天 15:00</button>
+            <button type="button" class="mini-chip" data-due-preset="3d">3天后</button>
+            <button type="button" class="mini-chip" data-due-preset="10d">10天后</button>
+          </div>
+        </div>
+        <div class="field-row">
+          <input id="capDueAt" type="datetime-local" class="input input-mono" />
+          <select id="capRepeat" class="select" aria-label="重复周期">
+            <option value="">不重复</option>
+            <option value="daily">每天重复</option>
+            <option value="weekdays">工作日重复</option>
+            <option value="weekly">每周重复</option>
+            <option value="monthly">每月重复</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="field-group">
+        <div class="label-row">
+          <label for="capMarkdown" class="field-label" id="capMdLabel">正文 / 待发消息 / 排查记录</label>
+          <button type="button" id="insertIssueTplBtn" class="btn btn-ghost btn-xs" hidden>插入排查模板</button>
+        </div>
+        <textarea id="capMarkdown" class="textarea" rows="4" placeholder="支持基础 Markdown；如果是定时发消息，可直接放待发文本"></textarea>
+      </div>
+
+      <div class="field-group">
+        <label for="capTags" class="field-label">标签（逗号分隔，可选）</label>
+        <input id="capTags" type="text" class="input" placeholder="例如：客户, 固件, 断连" />
+      </div>
+
+      <div class="sheet-foot">
+        <button type="button" id="cancelCaptureBtn" class="btn btn-secondary">取消</button>
+        <button type="submit" class="btn btn-primary">保存条目</button>
+      </div>
+    </form>
+  </div>
+
+  <!-- Settings Modal / Sheet -->
+  <div id="settingsSheet" class="sheet sheet-lg" role="dialog" aria-modal="true" aria-labelledby="settingsHeading" hidden>
+    <div class="sheet-head">
+      <h2 id="settingsHeading" class="section-heading">系统设置</h2>
+      <button id="closeSettingsBtn" type="button" class="btn btn-ghost icon-btn" aria-label="关闭设置"></button>
+    </div>
+    <div class="settings-tabs" role="tablist" aria-label="设置分组">
+      <button type="button" class="tab-btn is-active" role="tab" data-stab="push">推送与早报</button>
+      <button type="button" class="tab-btn" role="tab" data-stab="rules">提醒与链接规则</button>
+      <button type="button" class="tab-btn" role="tab" data-stab="security">安全与 2FA</button>
+      <button type="button" class="tab-btn" role="tab" data-stab="backup">备份与导出</button>
+    </div>
+    <div id="settingsBody" class="sheet-body"></div>
+  </div>
+
+  <!-- Resolution Quick Popover / Sheet (when archiving an issue) -->
+  <div id="resolveSheet" class="sheet sheet-sm" role="dialog" aria-modal="true" aria-labelledby="resolveHeading" hidden>
+    <div class="sheet-head">
+      <h2 id="resolveHeading" class="section-heading">解决并归档现场问题</h2>
+      <button id="closeResolveBtn" type="button" class="btn btn-ghost icon-btn" aria-label="关闭"></button>
+    </div>
+    <form id="resolveForm" class="sheet-body">
+      <p id="resolveItemTitle" class="resolve-title"></p>
+      <div class="field-group">
+        <label for="resolveText" class="field-label">最终解决方案摘要（可选，归档后支持全文秒搜）</label>
+        <textarea id="resolveText" class="textarea" rows="3" placeholder="例如：心跳超时从 15s 调为 45s，升级 V2.4.1 后恢复正常。"></textarea>
+      </div>
+      <div class="sheet-foot">
+        <button type="button" id="resolveSkipBtn" class="btn btn-secondary">跳过，直接归档</button>
+        <button type="submit" class="btn btn-primary">保存方案并归档</button>
+      </div>
+    </form>
+  </div>
+
+  <!-- Add / Rename Column Sheet -->
+  <div id="columnSheet" class="sheet sheet-sm" role="dialog" aria-modal="true" aria-labelledby="columnHeading" hidden>
+    <div class="sheet-head">
+      <h2 id="columnHeading" class="section-heading">新增列</h2>
+      <button id="closeColumnBtn" type="button" class="btn btn-ghost icon-btn" aria-label="关闭"></button>
+    </div>
+    <form id="columnForm" class="sheet-body">
+      <div class="field-group">
+        <label for="colNameInput" class="field-label">列名称</label>
+        <input id="colNameInput" type="text" class="input" maxlength="40" required placeholder="例如：等待客户验证" />
+      </div>
+      <label class="checkbox-row">
+        <input id="colFutureInput" type="checkbox" />
+        <span>默认折叠（放到页面底部暂存区）</span>
+      </label>
+      <div class="sheet-foot">
+        <button type="button" id="cancelColumnBtn" class="btn btn-secondary">取消</button>
+        <button type="submit" class="btn btn-primary">保存</button>
+      </div>
+    </form>
+  </div>
+
+  <!-- Undo / Feedback Toast -->
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden>
+    <span id="toastText"></span>
+    <button id="toastUndoBtn" type="button" class="toast-undo" hidden>撤销</button>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
