@@ -126,10 +126,10 @@ func seedDefaults(conn *sql.DB, now time.Time) error {
 	}
 	if colCount == 0 {
 		defaults := []Column{
-			{ID: "inbox", Name: "琐事 & 催办", Position: 1, IsArchive: false, IsFuture: false},
-			{ID: "issues", Name: "现场反馈", Position: 2, IsArchive: false, IsFuture: false},
-			{ID: "doing", Name: "推进中", Position: 3, IsArchive: false, IsFuture: false},
-			{ID: "future", Name: "以后再说", Position: 4, IsArchive: false, IsFuture: true},
+			{ID: "inbox", Name: "待办", Position: 1, IsArchive: false, IsFuture: false},
+			{ID: "issues", Name: "问题跟踪", Position: 2, IsArchive: false, IsFuture: false},
+			{ID: "doing", Name: "进行中", Position: 3, IsArchive: false, IsFuture: false},
+			{ID: "future", Name: "稍后处理", Position: 4, IsArchive: false, IsFuture: true},
 			{ID: "done", Name: "已归档", Position: 5, IsArchive: true, IsFuture: false},
 		}
 		for _, c := range defaults {

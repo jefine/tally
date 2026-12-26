@@ -85,6 +85,7 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/items/{id}", s.handleDeleteItem)
 	mux.HandleFunc("POST /api/items/{id}/logs", s.handleAppendLog)
 	mux.HandleFunc("POST /api/items/{id}/refs", s.handleAppendRef)
+	mux.HandleFunc("PATCH /api/items/{id}/refs/{index}", s.handleUpdateRef)
 	mux.HandleFunc("DELETE /api/items/{id}/refs/{index}", s.handleDeleteRef)
 
 	// Multi-message Staging Inbox
@@ -1055,6 +1056,56 @@ func (s *Server) handleAppendRef(w http.ResponseWriter, r *http.Request) {
 	ts := clock.FormatTime(s.now())
 	_, _ = s.DB.Exec("UPDATE items SET refs_json = ?, updated_at = ? WHERE id = ?", string(out), ts, itemID)
 	writeJSON(w, http.StatusCreated, map[string]any{"ok": true, "refs": refs})
+}
+
+func (s *Server) handleUpdateRef(w http.ResponseWriter, r *http.Request) {
+	itemID := r.PathValue("id")
+	idx, err := strconv.Atoi(r.PathValue("index"))
+	if err != nil || idx < 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid ref index"})
+		return
+	}
+	var refsRaw string
+	if err := s.DB.QueryRow("SELECT refs_json FROM items WHERE id = ?", itemID).Scan(&refsRaw); err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "item not found"})
+		return
+	}
+	var refs []db.Ref
+	_ = json.Unmarshal([]byte(refsRaw), &refs)
+	if idx >= len(refs) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "ref index out of range"})
+		return
+	}
+	var patch db.Ref
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&patch); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	uri := strings.TrimSpace(patch.URI)
+	if uri == "" {
+		uri = refs[idx].URI
+	}
+	if uri == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "uri is required"})
+		return
+	}
+	lbl := strings.TrimSpace(patch.Label)
+	if lbl == "" {
+		lbl = uri
+	}
+	typ := strings.TrimSpace(patch.Type)
+	if typ == "" {
+		typ = detectRefType(uri)
+	}
+	refs[idx] = db.Ref{
+		Type:  truncate(typ, 32),
+		Label: truncate(lbl, 80),
+		URI:   truncate(uri, 500),
+	}
+	out, _ := json.Marshal(refs)
+	ts := clock.FormatTime(s.now())
+	_, _ = s.DB.Exec("UPDATE items SET refs_json = ?, updated_at = ? WHERE id = ?", string(out), ts, itemID)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "refs": refs})
 }
 
 func (s *Server) handleDeleteRef(w http.ResponseWriter, r *http.Request) {

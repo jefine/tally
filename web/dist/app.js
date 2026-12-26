@@ -34,6 +34,9 @@
     user: '<path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>',
     shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>',
     download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>',
+    list: '<line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/>',
+    expand: '<polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/>',
+    minimize: '<polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/>',
   };
 
   function icon(name, cls = '') {
@@ -49,13 +52,17 @@
     briefing: null,
     customRefRules: [],
     filter: 'all',
+    viewMode: localStorage.getItem('tally_view_mode') === 'list' ? 'list' : 'board',
     searchQuery: '',
     searchResults: null,
-    briefingOpen: localStorage.getItem('tally_briefing') !== '0',
+    briefingOpen: localStorage.getItem('tally_briefing') === '1',
     foldedOpen: {},
     mobileColId: '',
     activeItem: null,
     drawerEditMd: false,
+    drawerExpanded: false,
+    drawerShowAllProps: false,
+    editingRefIdx: -1,
     captureKind: 'quick',
     resolveTargetId: null,
     columnSheetMode: 'create',
@@ -124,12 +131,40 @@
     return { type: fallbackType || 'web', label: '链接', icon: 'link' };
   }
 
+  function suggestRefLabel(uri) {
+    const raw = String(uri ?? '').trim();
+    if (!raw) return '链接';
+    const meta = detectRefMeta(raw);
+    if (raw.toLowerCase().startsWith('obsidian://')) {
+      try {
+        const u = new URL(raw);
+        const f = u.searchParams.get('file') || u.searchParams.get('path') || '';
+        if (f) {
+          const base = decodeURIComponent(f).split(/[\\/]/).pop().replace(/\.md$/i, '');
+          if (base) return base;
+        }
+      } catch { /* ignore */ }
+      return 'Obsidian';
+    }
+    if (isLocalPath(raw)) {
+      const base = displayPath(raw).replace(/[\\/]+$/, '').split(/[\\/]/).pop();
+      if (base) return base;
+      return '本地路径';
+    }
+    if (meta.label !== '链接') return meta.label;
+    try {
+      const host = new URL(raw).hostname.replace(/^www\./, '');
+      if (host) return host;
+    } catch { /* ignore */ }
+    return '链接';
+  }
+
   function repeatLabel(r) {
     return ({ daily: '每天', weekdays: '工作日', weekly: '每周', monthly: '每月' })[r] || '';
   }
 
   function kindLabel(k) {
-    return ({ quick: '琐事', issue: '现场问题', project: '项目' })[k] || k;
+    return ({ quick: '待办', issue: '问题', project: '项目' })[k] || k;
   }
 
   function kindIcon(k) {
@@ -411,14 +446,14 @@
     const staleCount = activeItems.filter((it) => it.is_stale).length;
     const reviewCount = activeItems.filter((it) => it.needs_review).length;
 
-    const parts = [`${quickCount} 琐事`, `${issueCount} 现场`];
-    if (staleCount > 0) parts.push(`${staleCount} 静置`);
+    const parts = [`${quickCount} 待办`, `${issueCount} 问题`];
+    if (staleCount > 0) parts.push(`${staleCount} 久未更新`);
     $('headerSummary').textContent = parts.join(' · ');
     $('reviewCountBadge').textContent = String(reviewCount);
 
     const staged = $('stagedBanner');
     if (state.stagedCount > 0) {
-      staged.textContent = `暂存池 ${state.stagedCount} 条待触发`;
+      staged.textContent = `待整理草稿 ${state.stagedCount} 条`;
       staged.hidden = false;
     } else {
       staged.hidden = true;
@@ -426,6 +461,11 @@
 
     document.querySelectorAll('.filter-pills .chip').forEach((btn) => {
       btn.classList.toggle('is-active', btn.dataset.filter === state.filter);
+    });
+    document.querySelectorAll('.view-switch .view-btn').forEach((btn) => {
+      const active = btn.dataset.view === state.viewMode;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-selected', active ? 'true' : 'false');
     });
   }
 
@@ -440,19 +480,33 @@
     if (!br) return;
     $('briefingMeta').textContent = br.generated_at || '';
     $('toggleBriefingBtn').textContent = state.briefingOpen ? '收起' : '展开';
+
+    const quickN = (br.quick_chores || []).length;
+    const pingN = (br.people_pings || []).length;
+    const staleN = (br.stale_items || []).length;
+    const syncN = (br.quick_sync_5min || []).length;
+    const pills = [];
+    if (quickN > 0) pills.push(`<span class="brief-pill brief-pill-danger">${quickN} 到期提醒</span>`);
+    if (staleN > 0) pills.push(`<span class="brief-pill brief-pill-amber">${staleN} 久未更新</span>`);
+    if (pingN > 0) pills.push(`<span class="brief-pill">${pingN} 等待回复</span>`);
+    if (syncN > 0) pills.push(`<span class="brief-pill brief-pill-accent">${syncN} 待讨论</span>`);
+    $('briefingSummaryPills').innerHTML = pills.length
+      ? pills.join('')
+      : `<span class="brief-empty">一切就绪，暂无待处理提醒</span>`;
+
     const grid = $('briefingGrid');
     grid.hidden = !state.briefingOpen;
     if (!state.briefingOpen) return;
 
     const groups = [
-      { title: '到期 / 琐事', iconName: 'clock', items: br.quick_chores || [], empty: '暂无今日到期琐事' },
-      { title: '催办 / 等待同步', iconName: 'user', items: br.people_pings || [], empty: '无外部卡点' },
-      { title: '未闭环静置', iconName: 'alert', items: br.stale_items || [], empty: '全部处于正常节奏', isStale: true },
+      { title: '到期提醒', iconName: 'clock', items: br.quick_chores || [], empty: '今日无到期项' },
+      { title: '等待回复', iconName: 'user', items: br.people_pings || [], empty: '暂无等待中的事项' },
+      { title: '久未更新', iconName: 'alert', items: br.stale_items || [], empty: '全部进展正常', isStale: true },
       {
-        title: '5 分钟待讨论',
+        title: '待讨论',
         iconName: 'bolt',
         items: (br.quick_sync_5min || []).map((s) => ({ id: s.item_id, title: s.topic })),
-        empty: '无快速对齐项',
+        empty: '暂无待讨论话题',
       },
     ];
 
@@ -488,7 +542,7 @@
     const badges = [`<span class="badge ${it.kind === 'issue' ? 'badge-amber' : it.kind === 'project' ? 'badge-teal' : 'badge-neutral'}">${icon(kindIcon(it.kind), 'icon-sm')}${esc(kindLabel(it.kind))}</span>`];
 
     if (it.needs_review) {
-      badges.push(`<span class="badge badge-teal">待确认</span>`);
+      badges.push(`<span class="badge badge-teal">待审核</span>`);
     }
     if (it.source) {
       badges.push(`<span class="badge badge-amber">${esc(it.source)}</span>`);
@@ -502,7 +556,7 @@
       badges.push(`<span class="badge badge-teal">${icon('repeat', 'icon-sm')}${esc(repeatLabel(it.repeat))}</span>`);
     }
     if (it.is_stale && !opts.isArchived) {
-      badges.push(`<span class="badge badge-amber">${icon('alert', 'icon-sm')}静置 ${it.stale_days} 天</span>`);
+      badges.push(`<span class="badge badge-amber">${icon('alert', 'icon-sm')}${it.stale_days} 天未动</span>`);
     }
     if (it.person && it.kind === 'quick') {
       badges.push(`<span class="badge badge-neutral">${icon('user', 'icon-sm')}${esc(it.person)}</span>`);
@@ -558,16 +612,16 @@
 
     const actions = [];
     if (it.needs_review) {
-      actions.push(`<button type="button" class="card-action-btn is-primary" data-confirm-review="${esc(it.id)}">${icon('check', 'icon-sm')}确认采纳</button>`);
+      actions.push(`<button type="button" class="card-action-btn is-primary" data-confirm-review="${esc(it.id)}">${icon('check', 'icon-sm')}确认收入</button>`);
       actions.push(`<button type="button" class="card-action-btn" data-delete-id="${esc(it.id)}">${icon('trash', 'icon-sm')}丢弃</button>`);
     } else if (!opts.isArchived) {
       if (it.kind === 'quick' && it.markdown && it.markdown.trim()) {
-        actions.push(`<button type="button" class="card-action-btn" data-copy-md="${esc(it.id)}">${icon('copy', 'icon-sm')}复制文案</button>`);
-        actions.push(`<button type="button" class="card-action-btn is-primary" data-copy-archive="${esc(it.id)}">${icon('check', 'icon-sm')}${it.repeat ? '复制并滚下期' : '复制并归档'}</button>`);
+        actions.push(`<button type="button" class="card-action-btn" data-copy-md="${esc(it.id)}">${icon('copy', 'icon-sm')}复制内容</button>`);
+        actions.push(`<button type="button" class="card-action-btn is-primary" data-copy-archive="${esc(it.id)}">${icon('check', 'icon-sm')}${it.repeat ? '复制并进入下期' : '复制并归档'}</button>`);
       } else if (it.kind === 'quick') {
         actions.push(`<button type="button" class="card-action-btn is-primary" data-complete-id="${esc(it.id)}">${icon('check', 'icon-sm')}${it.repeat ? '完成本期' : '完成归档'}</button>`);
       } else if (it.kind === 'issue') {
-        actions.push(`<button type="button" class="card-action-btn is-primary" data-resolve-id="${esc(it.id)}">${icon('check', 'icon-sm')}解决并归档</button>`);
+        actions.push(`<button type="button" class="card-action-btn is-primary" data-resolve-id="${esc(it.id)}">${icon('check', 'icon-sm')}标记解决</button>`);
       }
     }
 
@@ -583,11 +637,62 @@
       </article>`;
   }
 
+  function renderListRow(it, opts = {}) {
+    const classes = ['list-row'];
+    if (it.needs_review) classes.push('is-review');
+    const kindCls = it.kind === 'issue' ? 'badge-amber' : it.kind === 'project' ? 'badge-teal' : 'badge-neutral';
+    const meta = [];
+    if (it.needs_review) meta.push(`<span class="badge badge-teal">待审核</span>`);
+    if (it.source) meta.push(`<span class="badge badge-amber">${esc(it.source)}</span>`);
+    if (it.is_overdue && !opts.isArchived) {
+      meta.push(`<span class="badge badge-danger">${icon('clock', 'icon-sm')}${esc(it.due_at || it.due || '已逾期')}</span>`);
+    } else if (it.due_at || it.due) {
+      meta.push(`<span class="badge badge-neutral">${icon('clock', 'icon-sm')}${esc(it.due || it.due_at)}</span>`);
+    }
+    if (it.is_stale && !opts.isArchived) {
+      meta.push(`<span class="badge badge-amber">${it.stale_days} 天未动</span>`);
+    }
+    if (it.waiting_on && !opts.isArchived) {
+      meta.push(`<span class="badge badge-neutral">等 ${esc(it.waiting_on)}</span>`);
+    }
+    const { totalTasks, doneTasks } = parseMarkdownLines(it.markdown);
+    if (it.kind === 'project' && totalTasks > 0) {
+      meta.push(`<span class="badge badge-neutral mono">${doneTasks}/${totalTasks}</span>`);
+    }
+
+    const actions = [];
+    if (it.needs_review) {
+      actions.push(`<button type="button" class="card-action-btn is-primary" data-confirm-review="${esc(it.id)}">${icon('check', 'icon-sm')}收入</button>`);
+      actions.push(`<button type="button" class="card-action-btn" data-delete-id="${esc(it.id)}">${icon('trash', 'icon-sm')}丢弃</button>`);
+    } else if (!opts.isArchived) {
+      if (it.kind === 'quick' && it.markdown && it.markdown.trim()) {
+        actions.push(`<button type="button" class="card-action-btn" data-copy-md="${esc(it.id)}">${icon('copy', 'icon-sm')}复制</button>`);
+        actions.push(`<button type="button" class="card-action-btn is-primary" data-copy-archive="${esc(it.id)}">${icon('check', 'icon-sm')}${it.repeat ? '进入下期' : '归档'}</button>`);
+      } else if (it.kind === 'quick') {
+        actions.push(`<button type="button" class="card-action-btn is-primary" data-complete-id="${esc(it.id)}">${icon('check', 'icon-sm')}${it.repeat ? '完成本期' : '归档'}</button>`);
+      } else if (it.kind === 'issue') {
+        actions.push(`<button type="button" class="card-action-btn is-primary" data-resolve-id="${esc(it.id)}">${icon('check', 'icon-sm')}解决</button>`);
+      }
+    }
+
+    return `
+      <article class="${classes.join(' ')}" draggable="${opts.isSearch ? 'false' : 'true'}" data-item-id="${esc(it.id)}">
+        <div class="list-row-main">
+          <span class="badge ${kindCls}">${icon(kindIcon(it.kind), 'icon-sm')}${esc(kindLabel(it.kind))}</span>
+          <span class="item-id mono">${esc(it.id)}</span>
+          <span class="list-row-title">${esc(it.title)}</span>
+          ${meta.length ? `<div class="list-row-meta">${meta.join('')}</div>` : ''}
+        </div>
+        ${actions.length ? `<div class="list-row-actions">${actions.join('')}</div>` : ''}
+      </article>`;
+  }
+
   function renderBoard() {
     const searchSec = $('searchResultsSection');
     const activeGrid = $('activeColumnsGrid');
     const foldedGrid = $('foldedColumnsGrid');
     const mobileTabs = $('mobileColTabs');
+    const isList = state.viewMode === 'list';
 
     if (state.searchResults !== null) {
       searchSec.hidden = false;
@@ -607,6 +712,7 @@
     activeGrid.hidden = false;
     foldedGrid.hidden = false;
     mobileTabs.hidden = false;
+    activeGrid.classList.toggle('is-list-mode', isList);
 
     const activeCols = state.columns.filter((c) => !c.is_archive && !c.is_future);
     const foldedCols = state.columns.filter((c) => c.is_archive || c.is_future);
@@ -625,23 +731,26 @@
 
     activeGrid.innerHTML = activeCols.map((col, idx) => {
       const list = byCol[col.id] || [];
-      const hiddenMobile = col.id !== state.mobileColId ? 'is-mobile-hidden' : '';
+      const hiddenMobile = !isList && col.id !== state.mobileColId ? 'is-mobile-hidden' : '';
+      const itemsHTML = list.length
+        ? list.map((it) => (isList ? renderListRow(it) : renderCard(it))).join('')
+        : `<div class="col-empty">拖动卡片到此，或点击「新建卡片」</div>`;
       return `
-        <div class="column-bed ${hiddenMobile}" data-drop-col="${esc(col.id)}">
+        <div class="column-bed ${isList ? 'is-list-group' : ''} ${hiddenMobile}" data-drop-col="${esc(col.id)}">
           <div class="column-head">
             <div class="column-title-wrap">
               <h2 class="column-title">${esc(col.name)}</h2>
               <span class="column-count mono">${list.length}</span>
             </div>
             <div class="column-actions">
-              ${idx > 0 ? `<button type="button" class="col-action-btn" data-col-move="left" data-col-id="${esc(col.id)}" title="左移">${icon('arrowLeft', 'icon-sm')}</button>` : ''}
-              ${idx < activeCols.length - 1 ? `<button type="button" class="col-action-btn" data-col-move="right" data-col-id="${esc(col.id)}" title="右移">${icon('arrowRight', 'icon-sm')}</button>` : ''}
+              ${idx > 0 ? `<button type="button" class="col-action-btn" data-col-move="left" data-col-id="${esc(col.id)}" title="${isList ? '上移' : '左移'}">${icon('arrowLeft', 'icon-sm')}</button>` : ''}
+              ${idx < activeCols.length - 1 ? `<button type="button" class="col-action-btn" data-col-move="right" data-col-id="${esc(col.id)}" title="${isList ? '下移' : '右移'}">${icon('arrowRight', 'icon-sm')}</button>` : ''}
               <button type="button" class="col-action-btn" data-col-rename="${esc(col.id)}" title="重命名列">${icon('edit', 'icon-sm')}</button>
               <button type="button" class="col-action-btn" data-col-delete="${esc(col.id)}" title="删除列">${icon('trash', 'icon-sm')}</button>
             </div>
           </div>
-          <div class="col-cards">
-            ${list.length ? list.map((it) => renderCard(it)).join('') : `<div class="col-empty">拖动卡片到此，或点击「记一条」</div>`}
+          <div class="${isList ? 'list-rows' : 'col-cards'}">
+            ${itemsHTML}
           </div>
         </div>`;
     }).join('');
@@ -661,8 +770,8 @@
             <span class="col-action-btn" data-col-rename="${esc(col.id)}" title="重命名列">${icon('edit', 'icon-sm')}</span>
           </button>
           ${isOpen ? `
-            <div class="folded-body">
-              ${list.length ? list.map((it) => renderCard(it, { isArchived: col.is_archive })).join('') : `<div class="col-empty" style="grid-column:1/-1;">暂无条目</div>`}
+            <div class="${isList ? 'list-rows folded-list-body' : 'folded-body'}">
+              ${list.length ? list.map((it) => (isList ? renderListRow(it, { isArchived: col.is_archive }) : renderCard(it, { isArchived: col.is_archive }))).join('') : `<div class="col-empty" style="grid-column:1/-1;">暂无条目</div>`}
             </div>` : ''}
         </div>`;
     }).join('');
@@ -685,11 +794,20 @@
     $('backdrop').hidden = !anyOpen;
   }
 
+  function syncDrawerExpandUI() {
+    $('itemDrawer').classList.toggle('is-expanded', state.drawerExpanded);
+    $('drawerExpandBtn').innerHTML = icon(state.drawerExpanded ? 'minimize' : 'expand');
+    $('drawerExpandBtn').title = state.drawerExpanded ? '还原居中弹窗' : '切换大页面视图';
+    $('drawerExpandBtn').setAttribute('aria-label', state.drawerExpanded ? '还原居中弹窗' : '切换大页面视图');
+  }
+
   function closeAllOverlays() {
     hideAllSheets();
     $('itemDrawer').classList.remove('is-open');
     $('itemDrawer').setAttribute('aria-hidden', 'true');
     state.activeItem = null;
+    state.drawerShowAllProps = false;
+    state.editingRefIdx = -1;
     syncBackdrop();
   }
 
@@ -699,6 +817,8 @@
       const detail = await api(`/api/items/${encodeURIComponent(id)}`);
       state.activeItem = detail;
       state.drawerEditMd = false;
+      state.drawerShowAllProps = false;
+      state.editingRefIdx = -1;
       hideAllSheets();
       renderDrawerContent();
       $('itemDrawer').classList.add('is-open');
@@ -720,28 +840,49 @@
     $('drawerKindSelect').value = it.kind;
 
     const projects = state.items.filter((x) => x.kind === 'project' && x.id !== it.id);
-    const parentSection = it.kind !== 'project'
+    const knownPersons = [...new Set(state.items.map((x) => (x.person || '').trim()).filter(Boolean))];
+    const knownSources = [...new Set(state.items.map((x) => (x.source || '').trim()).filter(Boolean))];
+    const showAll = state.drawerShowAllProps;
+    const isArchived = state.columns.find((c) => c.id === it.column_id)?.is_archive;
+
+    const showSource = showAll || !!it.source || it.kind === 'issue';
+    const showPerson = showAll || !!it.person;
+    const showParent = it.kind !== 'project' && (showAll || !!it.parent_id);
+    const showRepeat = it.kind === 'quick' && (showAll || !!it.repeat);
+    const showResolution = showAll || !!it.resolution || isArchived;
+    const hiddenPropCount =
+      (!showSource ? 1 : 0) +
+      (!showPerson ? 1 : 0) +
+      (it.kind !== 'project' && !showParent ? 1 : 0) +
+      (it.kind === 'quick' && !showRepeat ? 1 : 0) +
+      (!showResolution ? 1 : 0);
+
+    const parentRow = showParent
       ? `
-        <div class="field-group">
-          <label class="field-label" for="dParentSelect">所属项目（严格 1 层关联）</label>
-          <select id="dParentSelect" class="select">
-            <option value="">无关联项目</option>
-            ${projects.map((p) => `<option value="${esc(p.id)}" ${p.id === it.parent_id ? 'selected' : ''}>${esc(p.id)} · ${esc(p.title)}</option>`).join('')}
-          </select>
+        <div class="prop-row">
+          <label class="prop-key" for="dParentSelect">${icon('corner', 'icon-sm')}<span>所属项目</span></label>
+          <div class="prop-val">
+            <select id="dParentSelect" class="prop-input prop-select">
+              <option value="">空</option>
+              ${projects.map((p) => `<option value="${esc(p.id)}" ${p.id === it.parent_id ? 'selected' : ''}>${esc(p.id)} · ${esc(p.title)}</option>`).join('')}
+            </select>
+          </div>
         </div>`
       : '';
 
-    const repeatField = it.kind === 'quick'
+    const repeatRow = showRepeat
       ? `
-        <div class="field-group">
-          <label class="field-label" for="dRepeatSelect">周期重复</label>
-          <select id="dRepeatSelect" class="select">
-            <option value="" ${it.repeat === '' ? 'selected' : ''}>不重复</option>
-            <option value="daily" ${it.repeat === 'daily' ? 'selected' : ''}>每天</option>
-            <option value="weekdays" ${it.repeat === 'weekdays' ? 'selected' : ''}>工作日</option>
-            <option value="weekly" ${it.repeat === 'weekly' ? 'selected' : ''}>每周</option>
-            <option value="monthly" ${it.repeat === 'monthly' ? 'selected' : ''}>每月</option>
-          </select>
+        <div class="prop-row">
+          <label class="prop-key" for="dRepeatSelect">${icon('repeat', 'icon-sm')}<span>周期重复</span></label>
+          <div class="prop-val">
+            <select id="dRepeatSelect" class="prop-input prop-select">
+              <option value="" ${it.repeat === '' ? 'selected' : ''}>不重复</option>
+              <option value="daily" ${it.repeat === 'daily' ? 'selected' : ''}>每天</option>
+              <option value="weekdays" ${it.repeat === 'weekdays' ? 'selected' : ''}>每个工作日</option>
+              <option value="weekly" ${it.repeat === 'weekly' ? 'selected' : ''}>每周</option>
+              <option value="monthly" ${it.repeat === 'monthly' ? 'selected' : ''}>每月</option>
+            </select>
+          </div>
         </div>`
       : '';
 
@@ -749,10 +890,10 @@
       ? `
         <section class="drawer-section">
           <div class="label-row">
-            <h3 class="section-heading">关联的催办与现场问题（${(it.children || []).length}）</h3>
+            <h3 class="section-heading">关联子项（${(it.children || []).length}）</h3>
             <div style="display:flex;gap:6px;">
-              <button type="button" class="btn btn-secondary btn-xs" data-spawn-kind="quick" data-parent-id="${esc(it.id)}">${icon('plus', 'icon-sm')}派生催办</button>
-              <button type="button" class="btn btn-secondary btn-xs" data-spawn-kind="issue" data-parent-id="${esc(it.id)}">${icon('plus', 'icon-sm')}关联问题</button>
+              <button type="button" class="btn btn-secondary btn-xs" data-spawn-kind="quick" data-parent-id="${esc(it.id)}">${icon('plus', 'icon-sm')}添加待办</button>
+              <button type="button" class="btn btn-secondary btn-xs" data-spawn-kind="issue" data-parent-id="${esc(it.id)}">${icon('plus', 'icon-sm')}添加问题</button>
             </div>
           </div>
           ${(it.children || []).length ? `
@@ -769,12 +910,23 @@
                     <span class="badge ${col?.is_archive ? 'badge-success' : 'badge-neutral'}">${esc(col?.name || '')}</span>
                   </div>`;
               }).join('')}
-            </div>` : `<p class="helper-text">暂无派生项。归档子项时会自动向本项目追加同步日志。</p>`}
+            </div>` : `<p class="helper-text">暂无关联子项。子项归档时会自动同步到本项目活动记录。</p>`}
         </section>`
       : '';
 
     const refsHTML = (it.refs || []).length
       ? `<div class="flat-list">${it.refs.map((rf, idx) => {
+          if (state.editingRefIdx === idx) {
+            return `
+              <form class="ref-edit-row" data-save-ref-form="${idx}">
+                <input type="text" class="input ref-edit-label" value="${esc(rf.label)}" maxlength="80" placeholder="显示名称（如 ob / 复盘笔记）" aria-label="链接显示名称" />
+                <input type="text" class="input input-mono ref-edit-uri" value="${esc(rf.uri)}" maxlength="500" placeholder="链接或本地路径" aria-label="链接地址" required />
+                <div class="ref-edit-actions">
+                  <button type="submit" class="btn btn-primary btn-xs">保存</button>
+                  <button type="button" class="btn btn-ghost btn-xs" data-cancel-ref-edit="1">取消</button>
+                </div>
+              </form>`;
+          }
           const meta = detectRefMeta(rf.uri, rf.type);
           const linkBtn = isLocalPath(rf.uri)
             ? `<button type="button" class="flat-row-btn" data-copy-path="${esc(displayPath(rf.uri))}">${icon(meta.icon, 'icon-sm')}<span class="flat-row-title"><strong>${esc(rf.label)}</strong> · <span class="mono">${esc(displayPath(rf.uri))}</span></span></button>`
@@ -782,10 +934,13 @@
           return `
             <div class="flat-row">
               ${linkBtn}
-              <button type="button" class="col-action-btn" data-del-ref="${idx}" title="移除指针">${icon('x', 'icon-sm')}</button>
+              <div class="ref-row-actions">
+                <button type="button" class="col-action-btn" data-edit-ref="${idx}" title="编辑名称或链接">${icon('edit', 'icon-sm')}</button>
+                <button type="button" class="col-action-btn" data-del-ref="${idx}" title="移除链接">${icon('x', 'icon-sm')}</button>
+              </div>
             </div>`;
         }).join('')}</div>`
-      : `<p class="helper-text">尚未挂载外部指针（Obsidian 深链、本地路径、GitHub/GitLab、PingCode、网盘、图床或自定义链接）。</p>`;
+      : `<p class="helper-text">暂无相关链接。可挂载 Obsidian 笔记、本地路径、GitHub、网盘或任意网址，支持自定义显示名称。</p>`;
 
     const logsHTML = (it.logs || []).length
       ? (it.logs || []).map((lg) => `
@@ -797,107 +952,124 @@
             </div>
             <div class="log-text">${esc(lg.text)}</div>
           </div>`).join('')
-      : `<p class="helper-text">暂无时间轴记录</p>`;
-
-    const isArchived = state.columns.find((c) => c.id === it.column_id)?.is_archive;
+      : `<p class="helper-text">暂无活动记录</p>`;
 
     $('drawerBody').innerHTML = `
-      <section class="drawer-section">
+      <section class="drawer-section drawer-header-block">
         <div class="label-row">
           <div class="card-badges">
-            ${it.needs_review ? `<span class="badge badge-teal">待确认草稿</span>` : ''}
-            ${it.is_stale ? `<span class="badge badge-amber">静置 ${it.stale_days} 天</span>` : ''}
+            ${it.needs_review ? `<span class="badge badge-teal">待审核</span>` : ''}
+            ${it.is_stale ? `<span class="badge badge-amber">${it.stale_days} 天未动</span>` : ''}
             ${it.is_overdue ? `<span class="badge badge-danger">已逾期</span>` : ''}
           </div>
           <div style="display:flex;gap:6px;">
-            ${it.needs_review ? `<button type="button" class="btn btn-primary btn-sm" id="dConfirmReviewBtn">确认采纳</button>` : ''}
-            ${!isArchived ? `<button type="button" class="btn btn-secondary btn-sm" id="dDoneBtn">${it.kind === 'quick' && it.repeat ? '完成本期' : it.kind === 'issue' ? '解决并归档' : '归档'}</button>` : ''}
+            ${it.needs_review ? `<button type="button" class="btn btn-primary btn-sm" id="dConfirmReviewBtn">确认收入</button>` : ''}
+            ${!isArchived ? `<button type="button" class="btn btn-secondary btn-sm" id="dDoneBtn">${it.kind === 'quick' && it.repeat ? '完成本期' : it.kind === 'issue' ? '标记解决' : '归档'}</button>` : ''}
           </div>
         </div>
         <input id="dTitleInput" type="text" class="drawer-title-input" value="${esc(it.title)}" maxlength="200" aria-label="标题" />
-      </section>
 
-      <section class="drawer-section">
-        <div class="field-row">
-          <div class="field-group">
-            <label class="field-label" for="dSourceInput">客户 / 工厂来源</label>
-            <input id="dSourceInput" type="text" class="input" value="${esc(it.source)}" placeholder="可选" />
+        <div class="prop-table" aria-label="卡片属性">
+          <div class="prop-row">
+            <label class="prop-key" for="dDueAtInput">${icon('clock', 'icon-sm')}<span>提醒时间</span></label>
+            <div class="prop-val prop-val-due">
+              <input id="dDueAtInput" type="datetime-local" class="prop-input input-mono" value="${esc(dueAtToLocalInput(it.due_at))}" />
+              <div class="quick-time-row">
+                <button type="button" class="mini-chip" data-d-due="1h">1h</button>
+                <button type="button" class="mini-chip" data-d-due="tmr9">明早</button>
+                <button type="button" class="mini-chip" data-d-due="3d">3天</button>
+                <button type="button" class="mini-chip" data-d-due="10d">10天</button>
+                ${it.due_at ? `<button type="button" class="mini-chip" data-d-due="clear">清除</button>` : ''}
+              </div>
+            </div>
           </div>
-          <div class="field-group">
-            <label class="field-label" for="dPersonInput">关联人</label>
-            <input id="dPersonInput" type="text" class="input" value="${esc(it.person)}" placeholder="可选" />
+
+          <div class="prop-row">
+            <label class="prop-key" for="dWaitingInput">${icon('alert', 'icon-sm')}<span>等待回复</span></label>
+            <div class="prop-val">
+              <input id="dWaitingInput" type="text" class="prop-input" value="${esc(it.waiting_on)}" placeholder="空" />
+            </div>
+          </div>
+
+          ${showSource ? `
+            <div class="prop-row">
+              <label class="prop-key" for="dSourceInput">${icon('box', 'icon-sm')}<span>来源</span></label>
+              <div class="prop-val">
+                <input id="dSourceInput" type="text" list="dSourceList" class="prop-input" value="${esc(it.source)}" placeholder="空" />
+              </div>
+            </div>` : ''}
+
+          ${showPerson ? `
+            <div class="prop-row">
+              <label class="prop-key" for="dPersonInput">${icon('user', 'icon-sm')}<span>联系人</span></label>
+              <div class="prop-val">
+                <input id="dPersonInput" type="text" list="dPersonList" class="prop-input" value="${esc(it.person)}" placeholder="空" />
+              </div>
+            </div>` : ''}
+
+          ${parentRow}
+          ${repeatRow}
+
+          ${showResolution ? `
+            <div class="prop-row prop-row-top">
+              <label class="prop-key" for="dResolutionInput">${icon('check', 'icon-sm')}<span>解决结论</span></label>
+              <div class="prop-val">
+                <textarea id="dResolutionInput" class="prop-input prop-textarea" rows="2" placeholder="记录最终处理结论，归档后可直接搜索">${esc(it.resolution)}</textarea>
+              </div>
+            </div>` : ''}
+
+          <div class="prop-foot">
+            <button type="button" id="dTogglePropsBtn" class="btn btn-ghost btn-xs prop-more-btn">
+              ${showAll ? '收起空属性' : `+ 更多属性${hiddenPropCount > 0 ? `（${hiddenPropCount}）` : ''}`}
+            </button>
+            <span class="helper-text mono">更新于 ${esc(it.updated_at)}</span>
           </div>
         </div>
-        <div class="field-row">
-          <div class="field-group">
-            <label class="field-label" for="dWaitingInput">外部卡点（waiting_on）</label>
-            <input id="dWaitingInput" type="text" class="input" value="${esc(it.waiting_on)}" placeholder="等谁反馈/同步" />
-          </div>
-          <div class="field-group">
-            <label class="field-label" for="dDueAtInput">计划提醒时间</label>
-            <input id="dDueAtInput" type="datetime-local" class="input input-mono" value="${esc(dueAtToLocalInput(it.due_at))}" />
-          </div>
-        </div>
-        <div class="quick-time-row">
-          <button type="button" class="mini-chip" data-d-due="1h">1小时后</button>
-          <button type="button" class="mini-chip" data-d-due="tmr9">明天 09:00</button>
-          <button type="button" class="mini-chip" data-d-due="tmr15">明天 15:00</button>
-          <button type="button" class="mini-chip" data-d-due="3d">3天后</button>
-          <button type="button" class="mini-chip" data-d-due="10d">10天后（免静置）</button>
-          ${it.due_at ? `<button type="button" class="mini-chip" data-d-due="clear">清除时间</button>` : ''}
-        </div>
-        ${parentSection}
-        ${repeatField}
-        <div class="field-group">
-          <label class="field-label" for="dResolutionInput">最终解决方案摘要</label>
-          <textarea id="dResolutionInput" class="textarea" rows="2" placeholder="现场问题或任务收口时记录结论，方便日后全局秒搜">${esc(it.resolution)}</textarea>
-        </div>
-        <div style="display:flex;justify-content:space-between;align-items:center;">
-          <span class="helper-text mono">更新于 ${esc(it.updated_at)}</span>
-          <button type="button" id="dSaveMetaBtn" class="btn btn-primary btn-sm">保存字段</button>
-        </div>
+
+        <datalist id="dPersonList">${knownPersons.map((p) => `<option value="${esc(p)}"></option>`).join('')}</datalist>
+        <datalist id="dSourceList">${knownSources.map((s) => `<option value="${esc(s)}"></option>`).join('')}</datalist>
       </section>
 
       <section class="drawer-section">
         <div class="label-row">
-          <h3 class="section-heading">正文 / 待发消息 / 子任务</h3>
+          <h3 class="section-heading">描述与清单</h3>
           <div style="display:flex;gap:4px;">
-            <button type="button" class="btn btn-ghost btn-xs" id="dCopyMdBtn">${icon('copy', 'icon-sm')}复制正文</button>
-            <button type="button" class="btn btn-ghost btn-xs" id="dCopyObsBtn">${icon('note', 'icon-sm')}复制 Obsidian 复盘</button>
+            <button type="button" class="btn btn-ghost btn-xs" id="dCopyMdBtn">${icon('copy', 'icon-sm')}复制内容</button>
+            <button type="button" class="btn btn-ghost btn-xs" id="dCopyObsBtn">${icon('note', 'icon-sm')}导出为 Markdown</button>
             <button type="button" class="btn btn-secondary btn-xs" id="dToggleMdBtn">${state.drawerEditMd ? '预览' : '编辑'}</button>
           </div>
         </div>
         ${state.drawerEditMd
           ? `<textarea id="dMdTextarea" class="textarea" rows="7">${esc(it.markdown)}</textarea>
              <div style="display:flex;justify-content:flex-end;gap:6px;">
-               <button type="button" class="btn btn-primary btn-sm" id="dSaveMdBtn">保存正文</button>
+               <button type="button" class="btn btn-primary btn-sm" id="dSaveMdBtn">保存描述</button>
              </div>`
           : `<div class="md-body">${renderInteractiveMarkdown(it.markdown, it.id)}</div>`
         }
         ${it.kind === 'project' ? `
           <form id="dAddSubtaskForm" class="inline-add-row">
-            <input id="dSubtaskInput" type="text" class="input" placeholder="追加子任务（开头加 ⚡ 会外层高亮为 5 分钟待讨论）" />
-            <button type="submit" class="btn btn-secondary btn-sm">追加</button>
+            <input id="dSubtaskInput" type="text" class="input" placeholder="添加子任务（开头加 ⚡ 可标记为待讨论）" />
+            <button type="submit" class="btn btn-secondary btn-sm">添加</button>
           </form>` : ''}
       </section>
 
       ${childrenHTML}
 
       <section class="drawer-section">
-        <h3 class="section-heading">外部入口指针（refs）</h3>
+        <h3 class="section-heading">相关链接</h3>
         ${refsHTML}
-        <form id="dAddRefForm" class="inline-add-row">
-          <input id="dRefUriInput" type="text" class="input input-mono" placeholder="粘贴 obsidian://、path:~/...、GitHub/网盘/图床链接" required />
-          <input id="dRefLabelInput" type="text" class="input" style="max-width:150px;" placeholder="显示名（可选）" />
+        <form id="dAddRefForm" class="ref-add-form">
+          <input id="dRefLabelInput" type="text" class="input ref-add-label" maxlength="80" placeholder="显示名称（可选，如 ob）" />
+          <input id="dRefUriInput" type="text" class="input input-mono ref-add-uri" maxlength="500" placeholder="粘贴网址、Obsidian 链接或本地路径" required />
           <button type="submit" class="btn btn-secondary btn-sm">添加</button>
         </form>
       </section>
 
       <section class="drawer-section">
-        <h3 class="section-heading">进展时间轴（Append-only）</h3>
+        <h3 class="section-heading">活动记录</h3>
         <form id="dAddLogForm" class="inline-add-row">
-          <input id="dLogTextInput" type="text" class="input" placeholder="追加一条排查进展或变更记录…" required />
-          <button type="submit" class="btn btn-secondary btn-sm">记录</button>
+          <input id="dLogTextInput" type="text" class="input" placeholder="添加一条进展备注…" required />
+          <button type="submit" class="btn btn-secondary btn-sm">发送</button>
         </form>
         <div class="flat-list">${logsHTML}</div>
       </section>
@@ -907,28 +1079,71 @@
   }
 
   function bindDrawerDynamicEvents(it) {
-    $('dSaveMetaBtn')?.addEventListener('click', async () => {
-      const dueRaw = $('dDueAtInput').value;
-      const payload = {
-        title: $('dTitleInput').value.trim(),
-        source: $('dSourceInput').value.trim(),
-        person: $('dPersonInput').value.trim(),
-        waiting_on: $('dWaitingInput').value.trim(),
-        resolution: $('dResolutionInput').value.trim(),
-        due_at: localInputToDueAt(dueRaw),
-        due: localInputToDueAt(dueRaw),
-      };
-      if ($('dParentSelect')) payload.parent_id = $('dParentSelect').value;
-      if ($('dRepeatSelect')) payload.repeat = $('dRepeatSelect').value;
-      await api(`/api/items/${encodeURIComponent(it.id)}`, { method: 'PATCH', body: payload });
-      showToast('已保存更新');
+    const saveMetaPatch = async (patch, toastMsg = '') => {
+      await api(`/api/items/${encodeURIComponent(it.id)}`, { method: 'PATCH', body: patch });
+      if (toastMsg) showToast(toastMsg);
       await refreshAll();
+    };
+
+    $('dTogglePropsBtn')?.addEventListener('click', () => {
+      state.drawerShowAllProps = !state.drawerShowAllProps;
+      renderDrawerContent();
+    });
+
+    $('dTitleInput')?.addEventListener('change', async (e) => {
+      const next = e.target.value.trim();
+      if (!next || next === it.title) return;
+      await saveMetaPatch({ title: next }, '已更新标题');
+    });
+
+    $('dWaitingInput')?.addEventListener('change', async (e) => {
+      const next = e.target.value.trim();
+      if (next === (it.waiting_on || '')) return;
+      await saveMetaPatch({ waiting_on: next });
+    });
+
+    $('dSourceInput')?.addEventListener('change', async (e) => {
+      const next = e.target.value.trim();
+      if (next === (it.source || '')) return;
+      await saveMetaPatch({ source: next });
+    });
+
+    $('dPersonInput')?.addEventListener('change', async (e) => {
+      const next = e.target.value.trim();
+      if (next === (it.person || '')) return;
+      await saveMetaPatch({ person: next });
+    });
+
+    $('dResolutionInput')?.addEventListener('change', async (e) => {
+      const next = e.target.value.trim();
+      if (next === (it.resolution || '')) return;
+      await saveMetaPatch({ resolution: next });
+    });
+
+    $('dDueAtInput')?.addEventListener('change', async (e) => {
+      const due = localInputToDueAt(e.target.value);
+      if (due === (it.due_at || '')) return;
+      await saveMetaPatch({ due_at: due, due });
+    });
+
+    $('dParentSelect')?.addEventListener('change', async (e) => {
+      const next = e.target.value;
+      if (next === (it.parent_id || '')) return;
+      await saveMetaPatch({ parent_id: next });
+    });
+
+    $('dRepeatSelect')?.addEventListener('change', async (e) => {
+      const next = e.target.value;
+      if (next === (it.repeat || '')) return;
+      await saveMetaPatch({ repeat: next });
     });
 
     $('drawerBody').querySelectorAll('[data-d-due]').forEach((btn) => {
-      btn.addEventListener('click', () => {
+      btn.addEventListener('click', async () => {
         const p = btn.dataset.dDue;
-        $('dDueAtInput').value = p === 'clear' ? '' : presetDueAt(p);
+        const nextVal = p === 'clear' ? '' : presetDueAt(p);
+        const due = localInputToDueAt(nextVal);
+        await saveMetaPatch({ due_at: due, due }, p === 'clear' ? '已清除提醒时间' : '已更新提醒时间');
       });
     });
 
@@ -969,15 +1184,55 @@
       await refreshAll();
     });
 
+    $('dRefUriInput')?.addEventListener('input', (e) => {
+      const lblInput = $('dRefLabelInput');
+      if (!lblInput || lblInput.value.trim()) return;
+      const uri = e.target.value.trim();
+      lblInput.placeholder = uri ? `留空自动命名：${suggestRefLabel(uri)}` : '显示名称（可选，如 ob）';
+    });
+
     $('dAddRefForm')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       const uri = $('dRefUriInput').value.trim();
       if (!uri) return;
       const meta = detectRefMeta(uri);
-      const label = $('dRefLabelInput').value.trim() || meta.label;
+      const label = $('dRefLabelInput').value.trim() || suggestRefLabel(uri);
       await api(`/api/items/${encodeURIComponent(it.id)}/refs`, { method: 'POST', body: { type: meta.type, label, uri } });
-      showToast('已添加外部指针');
+      showToast('已添加相关链接');
       await refreshAll();
+    });
+
+    $('drawerBody').querySelectorAll('[data-edit-ref]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.editingRefIdx = Number(btn.dataset.editRef);
+        renderDrawerContent();
+        $('drawerBody').querySelector('.ref-edit-label')?.focus();
+      });
+    });
+
+    $('drawerBody').querySelectorAll('[data-cancel-ref-edit]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.editingRefIdx = -1;
+        renderDrawerContent();
+      });
+    });
+
+    $('drawerBody').querySelectorAll('[data-save-ref-form]').forEach((form) => {
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const idx = Number(form.dataset.saveRefForm);
+        const uri = form.querySelector('.ref-edit-uri').value.trim();
+        if (!uri) return;
+        const meta = detectRefMeta(uri);
+        const label = form.querySelector('.ref-edit-label').value.trim() || suggestRefLabel(uri);
+        await api(`/api/items/${encodeURIComponent(it.id)}/refs/${idx}`, {
+          method: 'PATCH',
+          body: { type: meta.type, label, uri },
+        });
+        state.editingRefIdx = -1;
+        showToast('已更新相关链接');
+        await refreshAll();
+      });
     });
 
     $('dAddLogForm')?.addEventListener('submit', async (e) => {
@@ -987,7 +1242,7 @@
       if (!text) return;
       await api(`/api/items/${encodeURIComponent(it.id)}/logs`, { method: 'POST', body: { text } });
       inp.value = '';
-      showToast('已追加进展日志');
+      showToast('已添加活动记录');
       await refreshAll();
     });
   }
@@ -1020,10 +1275,10 @@
     $('capParentGroup').hidden = kind === 'project';
     $('capRepeat').hidden = kind !== 'quick';
     $('capMdLabel').textContent = kind === 'quick'
-      ? '待发消息 / 补充说明'
+      ? '描述 / 待发内容'
       : kind === 'issue'
-        ? '问题现象 / 临时处理'
-        : '目标说明与子任务（用 - [ ] 语法，⚡ 为 5 分钟待讨论）';
+        ? '问题描述与排查'
+        : '项目描述与清单（用 - [ ] 添加子任务，⚡ 标记待讨论）';
 
     const pref = kind === 'issue' ? 'issues' : kind === 'project' ? 'doing' : 'inbox';
     const found = state.columns.find((c) => c.id === pref && !c.is_archive);
@@ -1232,7 +1487,7 @@
         const next = collectPush();
         const res = await api('/api/settings', { method: 'PUT', body: next });
         state.settingsData = res.settings;
-        showToast('推送设置已保存到 SQLite');
+        showToast('推送设置已保存');
       });
 
       $('sTestPushBtn').addEventListener('click', async () => {
@@ -1253,18 +1508,18 @@
       const rules = s.custom_ref_rules || [];
       body.innerHTML = `
         <div class="settings-group">
-          <h3 class="settings-group-title">未闭环静置警报阈值（天）</h3>
-          <p class="helper-text">设为 0 表示关闭该类检测。只要某条卡片设置了未来的提醒时间（例如 10 天后回访），系统会自动免打扰、不会误报静置。</p>
+          <h3 class="settings-group-title">久未更新提醒阈值（天）</h3>
+          <p class="helper-text">设为 0 关闭检测。已设置未来提醒时间的卡片会自动免打扰。</p>
           <div class="field-row" style="grid-template-columns:repeat(3,minmax(0,1fr));">
-            <div class="field-group"><label class="field-label" for="sStaleIssue">现场问题</label><input id="sStaleIssue" type="number" min="0" class="input input-mono" value="${s.stale_days_issue}" /></div>
-            <div class="field-group"><label class="field-label" for="sStaleWait">waiting_on 等待</label><input id="sStaleWait" type="number" min="0" class="input input-mono" value="${s.stale_days_waiting}" /></div>
-            <div class="field-group"><label class="field-label" for="sStaleProj">推进项目</label><input id="sStaleProj" type="number" min="0" class="input input-mono" value="${s.stale_days_project}" /></div>
+            <div class="field-group"><label class="field-label" for="sStaleIssue">问题</label><input id="sStaleIssue" type="number" min="0" class="input input-mono" value="${s.stale_days_issue}" /></div>
+            <div class="field-group"><label class="field-label" for="sStaleWait">等待回复</label><input id="sStaleWait" type="number" min="0" class="input input-mono" value="${s.stale_days_waiting}" /></div>
+            <div class="field-group"><label class="field-label" for="sStaleProj">项目</label><input id="sStaleProj" type="number" min="0" class="input input-mono" value="${s.stale_days_project}" /></div>
           </div>
         </div>
 
         <div class="settings-group">
-          <h3 class="settings-group-title">自定义 refs 链接识别规则</h3>
-          <p class="helper-text">已内置识别 Obsidian、本地路径、GitHub、GitLab、PingCode、OneDrive、腾讯文档/微云、阿里云盘、百度网盘、语雀、飞书、钉钉与 Notion。你还可以为内部系统或图床域名添加自定义匹配。</p>
+          <h3 class="settings-group-title">自定义链接识别规则</h3>
+          <p class="helper-text">已内置识别 Obsidian、本地路径、GitHub、GitLab、PingCode、OneDrive、腾讯文档、阿里云盘、百度网盘、语雀、飞书、钉钉与 Notion。可为内部系统或图床域名添加自定义名称。</p>
           <div class="flat-list">
             ${rules.length ? rules.map((r, i) => `
               <div class="flat-row">
@@ -1544,8 +1799,11 @@
     $('settingsBtn').innerHTML = icon('settings');
     $('logoutBtn').innerHTML = icon('logout');
     $('addColIconSlot').innerHTML = icon('columns', 'icon-sm');
+    $('viewBoardIconSlot').innerHTML = icon('columns', 'icon-sm');
+    $('viewListIconSlot').innerHTML = icon('list', 'icon-sm');
     $('briefingIconSlot').innerHTML = icon('sun', 'icon-sm');
     $('mobileFab').innerHTML = icon('plus');
+    syncDrawerExpandUI();
     $('drawerDeleteBtn').innerHTML = icon('trash');
     $('closeDrawerBtn').innerHTML = icon('x');
     $('closeCaptureBtn').innerHTML = icon('x');
@@ -1591,6 +1849,10 @@
     });
 
     $('backdrop').addEventListener('click', closeAllOverlays);
+    $('drawerExpandBtn').addEventListener('click', () => {
+      state.drawerExpanded = !state.drawerExpanded;
+      syncDrawerExpandUI();
+    });
     $('closeDrawerBtn').addEventListener('click', closeAllOverlays);
     $('closeCaptureBtn').addEventListener('click', closeAllOverlays);
     $('cancelCaptureBtn').addEventListener('click', closeAllOverlays);
@@ -1614,6 +1876,15 @@
     document.querySelectorAll('.filter-pills .chip').forEach((btn) => {
       btn.addEventListener('click', () => {
         state.filter = btn.dataset.filter;
+        renderHeader();
+        renderBoard();
+      });
+    });
+
+    document.querySelectorAll('.view-switch .view-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.viewMode = btn.dataset.view === 'list' ? 'list' : 'board';
+        localStorage.setItem('tally_view_mode', state.viewMode);
         renderHeader();
         renderBoard();
       });
@@ -1865,7 +2136,7 @@
         return;
       }
 
-      const card = e.target.closest('.card[data-item-id]');
+      const card = e.target.closest('.card[data-item-id], .list-row[data-item-id]');
       if (card) {
         await openItemDrawer(card.dataset.itemId);
       }
@@ -1888,7 +2159,7 @@
 
     // Desktop Drag & Drop between columns
     document.addEventListener('dragstart', (e) => {
-      const card = e.target.closest('.card[data-item-id]');
+      const card = e.target.closest('.card[data-item-id], .list-row[data-item-id]');
       if (!card) return;
       state.dragItemId = card.dataset.itemId;
       card.classList.add('is-dragging');
