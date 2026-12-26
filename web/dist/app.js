@@ -1115,17 +1115,34 @@
   }
 
   async function loadSettingsTabData() {
-    const [settings, authStatus, sessionsRes, backupRes] = await Promise.all([
+    const [settings, authStatus, sessionsRes, backupRes, updateRes] = await Promise.all([
       api('/api/settings'),
       api('/api/auth/status'),
       api('/api/auth/sessions'),
       api('/api/backup'),
+      api('/api/update/check').catch(() => null),
     ]);
     state.settingsData = settings;
     state.auth = authStatus;
     state.sessions = sessionsRes.sessions || [];
     state.backups = backupRes.files || [];
     state.backupMeta = backupRes;
+    if (updateRes) {
+      state.updateInfo = updateRes;
+      renderUpdateBadge();
+    }
+  }
+
+  function renderUpdateBadge() {
+    const btn = $('updateBadgeBtn');
+    const u = state.updateInfo;
+    if (!btn) return;
+    if (u && u.has_update && u.latest_version) {
+      btn.innerHTML = `${icon('download', 'icon-sm')}<span>新版本 ${esc(u.latest_version)}</span>`;
+      btn.hidden = false;
+    } else {
+      btn.hidden = true;
+    }
   }
 
   function renderSettingsSheet() {
@@ -1409,7 +1426,26 @@
 
     if (state.settingsTab === 'backup') {
       const bm = state.backupMeta || {};
+      const u = state.updateInfo || {};
+      const relHref = safeURL(u.release_url) || 'https://github.com/jefine/tally/releases';
+      const dlHref = safeURL(u.download_url);
       body.innerHTML = `
+        <div class="settings-group">
+          <div class="settings-group-head">
+            <h3 class="settings-group-title">版本与 GitHub OTA 更新</h3>
+            <span class="badge ${u.has_update ? 'badge-amber' : 'badge-success'}">${u.has_update ? `发现新版本 ${esc(u.latest_version)}` : `当前 ${esc(u.current_version || 'v1.0.0')}`}</span>
+          </div>
+          <p class="helper-text mono">当前版本：${esc(u.current_version || 'v1.0.0')} · 最新 Release：${esc(u.latest_version || '未检测')} · 仓库：${esc(u.repo || 'jefine/tally')}</p>
+          ${u.error ? `<div class="status-note is-err">${esc(u.error)}</div>` : ''}
+          ${u.has_update && u.release_notes ? `<p class="helper-text" style="white-space:pre-wrap;">${esc(u.release_notes)}</p>` : ''}
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+            <button type="button" id="checkUpdateBtn" class="btn btn-secondary btn-sm">检查更新</button>
+            <a class="btn btn-secondary btn-sm" href="${esc(relHref)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">${icon('git', 'icon-sm')}GitHub Release</a>
+            ${u.has_update && dlHref ? `<a class="btn btn-secondary btn-sm" href="${esc(dlHref)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">${icon('download', 'icon-sm')}下载安装包 (${esc(u.asset_name || 'binary')})</a>` : ''}
+            ${u.has_update && u.can_self_update && dlHref ? `<button type="button" id="applyOtaBtn" class="btn btn-primary btn-sm">${icon('download', 'icon-sm')}一键 OTA 更新</button>` : ''}
+          </div>
+          <div id="otaMsg"></div>
+        </div>
         <div class="settings-group">
           <h3 class="settings-group-title">一键导出（零锁死）</h3>
           <p class="helper-text">随时导出全量结构化 JSON 备份，或按列整理好的 Obsidian 友好 Markdown 归档文件。</p>
@@ -1432,6 +1468,39 @@
               </div>`).join('') : '<p class="helper-text">暂无热备快照，系统会在每天凌晨自动执行一次。</p>'}
           </div>
         </div>`;
+
+      $('checkUpdateBtn')?.addEventListener('click', async () => {
+        const btn = $('checkUpdateBtn');
+        btn.disabled = true;
+        btn.textContent = '检查中…';
+        try {
+          state.updateInfo = await api('/api/update/check?force=1');
+          renderUpdateBadge();
+          renderSettingsSheet();
+          showToast(state.updateInfo.has_update ? `发现新版本 ${state.updateInfo.latest_version}` : '当前已是最新版本');
+        } catch (err) {
+          showToast(err.message);
+          btn.disabled = false;
+          btn.textContent = '检查更新';
+        }
+      });
+
+      $('applyOtaBtn')?.addEventListener('click', async () => {
+        if (!window.confirm(`确认从 GitHub Release 下载并校验 ${u.latest_version} 覆盖当前程序？更新后服务会自动退出重启（systemd 托管时会自动拉起）。`)) return;
+        const btn = $('applyOtaBtn');
+        const msg = $('otaMsg');
+        btn.disabled = true;
+        btn.textContent = '正在下载并校验…';
+        try {
+          const res = await api('/api/update/apply', { method: 'POST' });
+          msg.innerHTML = `<div class="status-note is-ok">${esc(res.message || '更新成功，正在重启…')}</div>`;
+          setTimeout(() => window.location.reload(), 3500);
+        } catch (err) {
+          msg.innerHTML = `<div class="status-note is-err">${esc(err.message)}</div>`;
+          btn.disabled = false;
+          btn.textContent = '一键 OTA 更新';
+        }
+      });
 
       $('runBackupBtn')?.addEventListener('click', async () => {
         const res = await api('/api/backup', { method: 'POST' });
@@ -1874,6 +1943,8 @@
       }
     });
 
+    $('updateBadgeBtn')?.addEventListener('click', () => openSettingsSheet('backup'));
+
     // Flush pending delete on page hide
     window.addEventListener('pagehide', () => {
       if (state.pendingDelete) {
@@ -1889,6 +1960,12 @@
     const ok = await checkAuth();
     if (!ok) return;
     await refreshAll();
+
+    // Non-blocking passive OTA check (uses server 1h cache)
+    api('/api/update/check').then((res) => {
+      state.updateInfo = res;
+      renderUpdateBadge();
+    }).catch(() => {});
 
     // Support notification deep links: /?item=T-102
     const params = new URLSearchParams(window.location.search);

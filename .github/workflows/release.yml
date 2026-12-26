@@ -1,0 +1,47 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+
+      - name: Run tests
+        run: go test -v ./...
+
+      - name: Build zero-CGO release binaries
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          mkdir -p release-assets
+          LDFLAGS="-s -w -X tally/internal/version.Version=${VERSION} -X tally/internal/version.Repo=${{ github.repository }}"
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="${LDFLAGS}" -o release-assets/tally-linux-amd64 .
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="${LDFLAGS}" -o release-assets/tally-linux-arm64 .
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="${LDFLAGS}" -o release-assets/tally-darwin-arm64 .
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="${LDFLAGS}" -o release-assets/tally-windows-amd64.exe .
+          (cd release-assets && sha256sum tally-* > checksums.txt)
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release-assets/tally-linux-amd64
+            release-assets/tally-linux-arm64
+            release-assets/tally-darwin-arm64
+            release-assets/tally-windows-amd64.exe
+            release-assets/checksums.txt

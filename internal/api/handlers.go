@@ -16,6 +16,8 @@ import (
 	"tally/internal/clock"
 	"tally/internal/db"
 	"tally/internal/notify"
+	"tally/internal/update"
+	"tally/internal/version"
 )
 
 var (
@@ -28,6 +30,8 @@ type Server struct {
 	DB          *sql.DB
 	Loc         *time.Location
 	Dispatcher  *notify.Dispatcher
+	Updater     *update.Checker
+	OnRestart   func()
 	AuthCfg     AuthConfig
 	BackupDir   string
 	BackupKeep  int
@@ -90,7 +94,7 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/inbox/stage", s.handleInboxClear)
 	mux.HandleFunc("POST /api/inbox/commit", s.handleInboxCommit)
 
-	// Settings, Notify, Backups, Exports
+	// Settings, Notify, Backups, Exports, OTA Update
 	mux.HandleFunc("GET /api/settings", s.handleGetSettings)
 	mux.HandleFunc("PUT /api/settings", s.handlePutSettings)
 	mux.HandleFunc("POST /api/notify/test", s.handleTestNotify)
@@ -98,10 +102,17 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/backup", s.handleRunBackup)
 	mux.HandleFunc("GET /api/export/json", s.handleExportJSON)
 	mux.HandleFunc("GET /api/export/markdown", s.handleExportMarkdown)
+	mux.HandleFunc("GET /api/update/check", s.handleUpdateCheck)
+	mux.HandleFunc("POST /api/update/apply", s.handleUpdateApply)
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "time": clock.FormatTime(s.now())})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"version": version.Version,
+		"repo":    version.EffectiveRepo(),
+		"time":    clock.FormatTime(s.now()),
+	})
 }
 
 func (s *Server) handleGetBoard(w http.ResponseWriter, r *http.Request) {

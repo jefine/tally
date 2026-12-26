@@ -203,9 +203,10 @@ func GuardMiddleware(cfg AuthConfig, next http.Handler) http.Handler {
 			if strings.HasPrefix(r.URL.Path, "/api/settings") ||
 				strings.HasPrefix(r.URL.Path, "/api/notify") ||
 				strings.HasPrefix(r.URL.Path, "/api/auth") ||
-				strings.HasPrefix(r.URL.Path, "/api/backup") {
+				strings.HasPrefix(r.URL.Path, "/api/backup") ||
+				strings.HasPrefix(r.URL.Path, "/api/update") {
 				writeJSON(w, http.StatusForbidden, map[string]string{
-					"error": "AI guardrail: settings, notifications, auth, and backups are human-only",
+					"error": "AI guardrail: settings, notifications, auth, backups, and updates are human-only",
 				})
 				return
 			}

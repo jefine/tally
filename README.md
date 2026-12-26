@@ -13,8 +13,9 @@
 - **未闭环静置提醒**：可自定义 `issue` / `waiting_on` / `project` 静置天数阈值；只要设置了未来的 `due_at` 定时提醒，系统自动免打扰、不误报静置。
 - **多条转发暂存池**：`POST /api/inbox/stage` 先攒多条聊天记录和链接，发 `/tally` 指令后再触发 AI 汇总或调用 `POST /api/inbox/commit` 合并生成待确认草稿。
 - **主动推送与早报**：网页设置面板配置（存 `tally.db`，环境变量兜底），内置 60s 调度器支持 **Telegram / 企业微信 / 钉钉（含 HMAC 加签）/ 通用 Webhook**。
+- **GitHub Release OTA 检测与更新**：支持自动检测最新 GitHub Release、页面顶部/推送渠道提醒、跳转 Release 页面，以及 Linux 下带 SHA-256 校验的一键 OTA 更新。
 - **安全与零锁死备份**：支持独立 **TOTP 2FA**（本地离线生成 SVG 二维码，口令可选默认不开启）+ 90 天可撤销 Session Cookie + IP 防爆破限流；每日 `VACUUM INTO` 自动热备（保留 14 份）+ 一键导出 JSON / Markdown。
-- **AI HTTP 硬护栏**：Bearer Token 严禁 `DELETE`、改列、改设置/安全、覆盖手写核心字段及静默归档 `quick` 或无方案的 `issue`。
+- **AI HTTP 硬护栏**：Bearer Token 严禁 `DELETE`、改列、改设置/安全/更新、覆盖手写核心字段及静默归档 `quick` 或无方案的 `issue`。
 
 ## 快速启动
 
@@ -27,11 +28,11 @@ go run .
 交叉编译为静态 Linux 单二进制（零 CGO，内嵌全部前端与 `tzdata`）：
 
 ```bash
-make build-linux
+make build-linux VERSION=v1.0.0
 # 产物：dist/tally-linux-amd64
 ```
 
-生产环境参考 `deploy/tally.service` 配置 `systemd` 服务。
+生产环境参考 [deploy/tally.service](deploy/tally.service) 配置 `systemd` 服务。后续推送 `v*` 标签（如 `git tag v1.0.1 && git push origin v1.0.1`）会自动通过 GitHub Actions 构建全平台二进制与 `checksums.txt` 并发布 GitHub Release，已部署实例即可收到 OTA 更新提醒。
 
 ## 环境变量
 
@@ -48,16 +49,12 @@ make build-linux
 | `TALLY_TRUST_PROXY` | `false` | 位于 Cloudflare / Nginx 反代后建议设为 `true` |
 | `TALLY_BACKUP_DIR` | `./backups` | SQLite 自动热备目录 |
 | `TALLY_BACKUP_KEEP` | `14` | 热备快照保留份数 |
+| `TALLY_UPDATE_REPO` | `jefine/tally` | OTA 检测指向的 GitHub 仓库（`owner/repo`） |
+| `TALLY_GITHUB_TOKEN` | 空 | 可选 GitHub Token（避免共享 IP 触发 GitHub API 匿名限流） |
 | `TALLY_TG_BOT_TOKEN` / `TALLY_TG_CHAT_ID` / `TALLY_TG_API_BASE` | 空 | Telegram 推送环境变量兜底 |
 | `TALLY_WECOM_WEBHOOK` | 空 | 企业微信群机器人环境变量兜底 |
 | `TALLY_DINGTALK_WEBHOOK` / `TALLY_DINGTALK_SECRET` | 空 | 钉钉机器人环境变量兜底 |
 | `TALLY_WEBHOOK_URL` | 空 | 通用 Webhook 环境变量兜底 |
-
-## 部署与外部文件配合建议
-- **Cloudflare Access**：如果把 `tally.yourdomain.com` 套上 Cloudflare Access，请为 `/api/*` 路径放行（或配置 Service Token），让外部 AI 秘书和机器人脚本由 Tally 自身的 `Bearer Token` 鉴权。
-- **图床 / 涉密大文件零纠结分流**：
-  - Obsidian 复盘截图 / 普通示意图：统一传绑定了自有域名（如 `img.yourdomain.com`）的 Cloudflare R2 或阿里云 OSS（禁列目录 + 随机文件名，零 Worker），以后换云商直接 `rclone sync` + 切 DNS。
-  - 涉密工厂原始资料 / 大视频 / 日志包：直接存 OneDrive / 腾讯网盘 / 阿里云盘，Tally 的 `refs` 只放指针链接或本地同步路径 `path:~/...`。
 
 ## 开源协议 / License
 

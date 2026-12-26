@@ -19,6 +19,8 @@ import (
 	"tally/internal/clock"
 	"tally/internal/db"
 	"tally/internal/notify"
+	"tally/internal/update"
+	"tally/internal/version"
 	"tally/web"
 )
 
@@ -44,6 +46,9 @@ func main() {
 
 	limiter := auth.NewRateLimiter(5, 15*time.Minute)
 	dispatcher := notify.NewDispatcher()
+	updater := update.NewChecker()
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
 
 	authCfg := api.AuthConfig{
 		DB:          conn,
@@ -59,6 +64,8 @@ func main() {
 		DB:          conn,
 		Loc:         loc,
 		Dispatcher:  dispatcher,
+		Updater:     updater,
+		OnRestart:   func() { select { case stop <- syscall.SIGTERM: default: } },
 		AuthCfg:     authCfg,
 		BackupDir:   backupDir,
 		BackupKeep:  backupKeep,
@@ -85,14 +92,15 @@ func main() {
 		DB:         conn,
 		Loc:        loc,
 		Dispatcher: dispatcher,
+		Updater:    updater,
 		BackupDir:  backupDir,
 		BackupKeep: backupKeep,
 	}
 	go scheduler.Start(schedCtx)
 
 	go func() {
-		log.Printf("Tally listening on http://%s:%s (tz=%s)", host, port, loc.String())
-		log.Printf("SQLite DB: %s | Backups: %s (keep %d)", dbPath, backupDir, backupKeep)
+		log.Printf("Tally %s listening on http://%s:%s (tz=%s)", version.Version, host, port, loc.String())
+		log.Printf("SQLite DB: %s | Backups: %s (keep %d) | OTA Repo: %s", dbPath, backupDir, backupKeep, version.EffectiveRepo())
 		log.Printf("Agent Bearer Token: %s", agentToken)
 		if humanToken != "" {
 			log.Printf("Human Password: enabled via TALLY_HUMAN_TOKEN")
@@ -105,8 +113,6 @@ func main() {
 		}
 	}()
 
-	stop := make(chan os.Signal, 1)
-	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
 	<-stop
 	log.Println("Shutting down Tally...")
 	cancelSched()

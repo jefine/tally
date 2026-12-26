@@ -11,19 +11,23 @@ import (
 
 	"tally/internal/clock"
 	"tally/internal/db"
+	"tally/internal/update"
 )
 
 var reQuickSync = regexp.MustCompile(`^\s*-\s+\[\s\]\s+⚡\s*(.+)$`)
 
 const (
-	lastBriefingKey = "last_briefing_date"
-	lastBackupKey   = "last_backup_date"
+	lastBriefingKey       = "last_briefing_date"
+	lastBackupKey         = "last_backup_date"
+	lastOTACheckDateKey   = "last_ota_check_date"
+	lastOTANotifiedVerKey = "last_ota_notified_version"
 )
 
 type Scheduler struct {
 	DB         *sql.DB
 	Loc        *time.Location
 	Dispatcher *Dispatcher
+	Updater    *update.Checker
 	BackupDir  string
 	BackupKeep int
 	NowFunc    func() time.Time
@@ -63,7 +67,7 @@ func (s *Scheduler) Start(ctx context.Context) {
 	}
 }
 
-// TickOnce evaluates due reminders, daily briefing push, and daily hot backup idempotently.
+// TickOnce evaluates due reminders, daily briefing push, OTA update notifications, and daily hot backup idempotently.
 func (s *Scheduler) TickOnce(ctx context.Context) {
 	now := s.now()
 	cfg, err := db.LoadAppSettings(s.DB)
@@ -79,8 +83,47 @@ func (s *Scheduler) TickOnce(ctx context.Context) {
 	if cfg.HasAnyChannelEnabled() {
 		s.runDueReminders(ctx, cfg, disp, now)
 		s.runDailyBriefing(ctx, cfg, disp, now)
+		s.runOTACheck(ctx, cfg, disp, now)
 	}
 	s.runDailyBackup(now)
+}
+
+func (s *Scheduler) runOTACheck(ctx context.Context, cfg db.AppSettings, disp *Dispatcher, now time.Time) {
+	if s.Updater == nil {
+		return
+	}
+	today := clock.FormatDate(now)
+	if lastDate, ok, _ := db.GetSetting(s.DB, lastOTACheckDateKey); ok && lastDate == today {
+		return
+	}
+	res := s.Updater.Check(ctx, true)
+	if res.Error != "" {
+		return
+	}
+	_ = db.SetSetting(s.DB, lastOTACheckDateKey, today)
+	if !res.HasUpdate || res.LatestVersion == "" {
+		return
+	}
+	if lastVer, ok, _ := db.GetSetting(s.DB, lastOTANotifiedVerKey); ok && lastVer == res.LatestVersion {
+		return
+	}
+	text := fmt.Sprintf("当前版本: %s -> 最新版本: %s", res.CurrentVersion, res.LatestVersion)
+	if res.ReleaseNotes != "" {
+		text += "\n\n" + res.ReleaseNotes
+	}
+	results := disp.SendAll(ctx, cfg, Message{
+		Event:     "ota_update",
+		Title:     fmt.Sprintf("Tally 发现新版本 %s", res.LatestVersion),
+		Text:      text,
+		URL:       res.ReleaseURL,
+		Timestamp: clock.FormatTime(now),
+	})
+	for _, r := range results {
+		if r.OK {
+			_ = db.SetSetting(s.DB, lastOTANotifiedVerKey, res.LatestVersion)
+			break
+		}
+	}
 }
 
 func (s *Scheduler) runDueReminders(ctx context.Context, cfg db.AppSettings, disp *Dispatcher, now time.Time) {

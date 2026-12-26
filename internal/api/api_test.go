@@ -209,6 +209,8 @@ func TestAIGuardrailsAndStagingInbox(t *testing.T) {
 		{"PUT", "/api/settings", map[string]any{}},
 		{"POST", "/api/notify/test", nil},
 		{"POST", "/api/backup", nil},
+		{"GET", "/api/update/check", nil},
+		{"POST", "/api/update/apply", nil},
 		{"GET", "/api/auth/sessions", nil},
 		{"PATCH", "/api/items/T-103", map[string]any{"title": "Overwrite"}},
 		{"PATCH", "/api/items/T-103", map[string]any{"markdown": "Overwrite"}},
