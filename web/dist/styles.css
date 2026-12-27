@@ -1439,7 +1439,8 @@ svg.icon-sm {
   font-size: 1.75rem;
 }
 
-.drawer.is-expanded .md-textarea {
+.drawer.is-expanded .md-textarea,
+.drawer.is-expanded .md-wysiwyg {
   min-height: 360px;
 }
 
@@ -1674,42 +1675,39 @@ svg.icon-sm {
   border-style: dashed;
 }
 
-/* Markdown Viewer & Double-Click Editor */
-.md-body-editable {
-  min-height: 96px;
-  padding: 10px 12px;
-  margin: 0 -12px;
-  border-radius: var(--radius-md);
-  border: 1px solid transparent;
-  cursor: text;
-  transition: background-color 140ms var(--ease), border-color 140ms var(--ease);
-}
-
-.md-body-editable:hover {
-  background: var(--surface-subtle);
-  border-color: var(--border);
-}
-
-.md-empty-hint {
-  margin: 0;
+/* Markdown Viewer & WYSIWYG Editor (full-width flush alignment) */
+.md-save-status {
+  font-size: 0.6875rem;
   color: var(--ink-muted);
-  font-size: 0.875rem;
+  font-weight: 400;
+}
+
+.md-save-status.is-busy {
+  color: var(--accent-ink);
 }
 
 .md-editor-wrap {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  overflow: hidden;
+  transition: border-color 140ms var(--ease);
+}
+
+.md-editor-wrap:focus-within {
+  border-color: var(--accent);
 }
 
 .md-toolbar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 3px;
-  padding: 5px 6px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
+  gap: 2px;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--border);
   background: var(--surface-subtle);
 }
 
@@ -1740,17 +1738,70 @@ svg.icon-sm {
 }
 
 .md-textarea {
+  width: 100%;
   min-height: 180px;
-  font-family: var(--font-sans);
-  font-size: 0.875rem;
+  border: none;
+  border-radius: 0;
+  padding: 12px 14px;
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
   line-height: 1.65;
+  resize: vertical;
 }
 
-.md-editor-foot {
+.md-textarea:focus {
+  border-color: transparent;
+  outline: none;
+}
+
+.md-wysiwyg {
+  width: 100%;
+  max-width: none;
+  min-height: 160px;
+  padding: 12px 14px;
+  outline: none;
+  cursor: text;
+  position: relative;
+}
+
+.md-wysiwyg.is-empty::before {
+  content: attr(data-placeholder);
+  position: absolute;
+  top: 12px;
+  left: 14px;
+  right: 14px;
+  color: var(--ink-muted);
+  pointer-events: none;
+  font-size: 0.875rem;
+}
+
+.wy-task {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
+  align-items: flex-start;
   gap: 8px;
+  padding: 2px 0;
+}
+
+.wy-task .wy-cb {
+  margin-top: 5px;
+  accent-color: var(--accent);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.wy-task-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.wy-task.is-done .wy-task-text {
+  color: var(--ink-muted);
+  text-decoration: line-through;
+}
+
+.wy-task.is-sync .wy-task-text {
+  color: var(--accent-ink);
+  font-weight: 500;
 }
 
 /* Custom Right-Click Format Context Menu */
@@ -1843,7 +1894,7 @@ svg.icon-sm {
 .md-body {
   font-size: 0.9rem;
   line-height: 1.68;
-  max-width: 68ch;
+  width: 100%;
   color: var(--ink);
 }
 

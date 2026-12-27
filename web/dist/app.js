@@ -64,6 +64,8 @@
     drawerShowAllProps: false,
     addingRef: false,
     editingRefIdx: -1,
+    mdSaveTimer: null,
+    mdDirtyValue: null,
     captureKind: 'quick',
     resolveTargetId: null,
     columnSheetMode: 'create',
@@ -328,6 +330,259 @@
     });
     closeList();
     return out.join('');
+  }
+
+  function renderWysiwygHTML(md) {
+    if (!md || !md.trim()) return '<p><br></p>';
+    const lines = md.split('\n');
+    const out = [];
+    let inList = false;
+    const closeList = () => {
+      if (inList) { out.push('</ul>'); inList = false; }
+    };
+    lines.forEach((rawLine) => {
+      const taskMatch = rawLine.match(/^\s*-\s+\[([ xX])\]\s*(.*)$/);
+      if (taskMatch) {
+        closeList();
+        const checked = taskMatch[1].toLowerCase() === 'x';
+        const body = taskMatch[2];
+        const isSync = !checked && body.trim().startsWith('⚡');
+        out.push(
+          `<div class="wy-task ${checked ? 'is-done' : ''} ${isSync ? 'is-sync' : ''}">` +
+            `<input type="checkbox" class="wy-cb" contenteditable="false" ${checked ? 'checked' : ''} />` +
+            `<span class="wy-task-text">${body ? renderInlineMd(body) : '<br>'}</span>` +
+          `</div>`
+        );
+        return;
+      }
+      if (/^\s*[-*]\s+/.test(rawLine)) {
+        if (!inList) { out.push('<ul>'); inList = true; }
+        out.push(`<li>${renderInlineMd(rawLine.replace(/^\s*[-*]\s+/, ''))}</li>`);
+        return;
+      }
+      closeList();
+      const trimmed = rawLine.trim();
+      if (!trimmed) return;
+      if (/^###\s+/.test(trimmed)) out.push(`<h3>${renderInlineMd(trimmed.replace(/^###\s+/, ''))}</h3>`);
+      else if (/^##\s+/.test(trimmed)) out.push(`<h2>${renderInlineMd(trimmed.replace(/^##\s+/, ''))}</h2>`);
+      else if (/^#\s+/.test(trimmed)) out.push(`<h1>${renderInlineMd(trimmed.replace(/^#\s+/, ''))}</h1>`);
+      else if (/^>\s+/.test(trimmed)) out.push(`<blockquote>${renderInlineMd(trimmed.replace(/^>\s+/, ''))}</blockquote>`);
+      else out.push(`<p>${renderInlineMd(trimmed)}</p>`);
+    });
+    closeList();
+    return out.length ? out.join('') : '<p><br></p>';
+  }
+
+  function serializeInlineNode(node) {
+    if (node.nodeType === Node.TEXT_NODE) {
+      return node.nodeValue.replace(/\u00a0/g, ' ');
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return '';
+    const tag = node.tagName;
+    if (tag === 'BR') return '\n';
+    if (tag === 'INPUT') return '';
+    const inner = Array.from(node.childNodes).map(serializeInlineNode).join('');
+    if (!inner) return '';
+    if (tag === 'STRONG' || tag === 'B') return `**${inner}**`;
+    if (tag === 'EM' || tag === 'I') return `*${inner}*`;
+    if (tag === 'DEL' || tag === 'S' || tag === 'STRIKE') return `~~${inner}~~`;
+    if (tag === 'CODE') return `\`${inner}\``;
+    return inner;
+  }
+
+  function serializeWysiwygToMd(root) {
+    if (!root) return '';
+    const lines = [];
+    const walkBlock = (node) => {
+      if (node.nodeType === Node.TEXT_NODE) {
+        const t = node.nodeValue.replace(/\u00a0/g, ' ').trim();
+        if (t) lines.push(t);
+        return;
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE) return;
+      const tag = node.tagName;
+      if (node.classList?.contains('wy-task')) {
+        const cb = node.querySelector('input[type="checkbox"]');
+        const textEl = node.querySelector('.wy-task-text') || node;
+        const txt = serializeInlineNode(textEl).trim();
+        if (txt || cb?.checked) lines.push(`- [${cb?.checked ? 'x' : ' '}] ${txt}`);
+        return;
+      }
+      if (tag === 'H1') { const t = serializeInlineNode(node).trim(); if (t) lines.push(`# ${t}`); return; }
+      if (tag === 'H2') { const t = serializeInlineNode(node).trim(); if (t) lines.push(`## ${t}`); return; }
+      if (tag === 'H3') { const t = serializeInlineNode(node).trim(); if (t) lines.push(`### ${t}`); return; }
+      if (tag === 'BLOCKQUOTE') {
+        const t = serializeInlineNode(node).trim();
+        if (t) lines.push(`> ${t}`);
+        return;
+      }
+      if (tag === 'UL' || tag === 'OL') {
+        Array.from(node.children).forEach((li) => {
+          const t = serializeInlineNode(li).trim();
+          if (t) lines.push(`- ${t}`);
+        });
+        return;
+      }
+      if (tag === 'P' || tag === 'DIV') {
+        // Handle nested block elements if browser wrapped them
+        const hasChildBlocks = Array.from(node.children).some((ch) =>
+          ['P', 'DIV', 'H1', 'H2', 'H3', 'UL', 'OL', 'BLOCKQUOTE'].includes(ch.tagName)
+        );
+        if (hasChildBlocks) {
+          Array.from(node.childNodes).forEach(walkBlock);
+          return;
+        }
+        const t = serializeInlineNode(node).trim();
+        if (t) lines.push(t);
+        return;
+      }
+      const t = serializeInlineNode(node).trim();
+      if (t) lines.push(t);
+    };
+    Array.from(root.childNodes).forEach(walkBlock);
+    return lines.join('\n').trim();
+  }
+
+  function getWysiwygCurrentBlock(editor) {
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount) return null;
+    let node = sel.anchorNode;
+    if (!editor.contains(node)) return null;
+    if (node.nodeType === Node.TEXT_NODE) node = node.parentNode;
+    while (node && node !== editor) {
+      if (node.parentNode === editor || node.classList?.contains('wy-task') || node.tagName === 'LI') {
+        return node;
+      }
+      node = node.parentNode;
+    }
+    return null;
+  }
+
+  function placeCaretAtEnd(el) {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    range.collapse(false);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }
+
+  function createWyTaskEl(text = '', checked = false) {
+    const div = document.createElement('div');
+    div.className = `wy-task${checked ? ' is-done' : ''}${!checked && text.trim().startsWith('⚡') ? ' is-sync' : ''}`;
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.className = 'wy-cb';
+    cb.contentEditable = 'false';
+    cb.checked = checked;
+    const span = document.createElement('span');
+    span.className = 'wy-task-text';
+    if (text) span.textContent = text;
+    else span.innerHTML = '<br>';
+    div.appendChild(cb);
+    div.appendChild(span);
+    return div;
+  }
+
+  function applyWysiwygFormat(editor, action) {
+    if (!editor) return;
+    editor.focus();
+    const sel = window.getSelection();
+
+    if (action === 'bold') { document.execCommand('bold', false); editor.dispatchEvent(new Event('input', { bubbles: true })); return; }
+    if (action === 'italic') { document.execCommand('italic', false); editor.dispatchEvent(new Event('input', { bubbles: true })); return; }
+    if (action === 'strike') { document.execCommand('strikeThrough', false); editor.dispatchEvent(new Event('input', { bubbles: true })); return; }
+    if (action === 'ul') { document.execCommand('insertUnorderedList', false); editor.dispatchEvent(new Event('input', { bubbles: true })); return; }
+
+    if (action === 'code') {
+      if (!sel || !sel.rangeCount) return;
+      const range = sel.getRangeAt(0);
+      const ancestorCode = (range.commonAncestorContainer.nodeType === Node.ELEMENT_NODE
+        ? range.commonAncestorContainer
+        : range.commonAncestorContainer.parentElement)?.closest('code');
+      if (ancestorCode && editor.contains(ancestorCode)) {
+        const txt = document.createTextNode(ancestorCode.textContent);
+        ancestorCode.replaceWith(txt);
+        const r = document.createRange();
+        r.selectNodeContents(txt);
+        sel.removeAllRanges();
+        sel.addRange(r);
+      } else {
+        const text = range.toString() || 'code';
+        const codeEl = document.createElement('code');
+        codeEl.textContent = text;
+        range.deleteContents();
+        range.insertNode(codeEl);
+        placeCaretAtEnd(codeEl);
+      }
+      editor.dispatchEvent(new Event('input', { bubbles: true }));
+      return;
+    }
+
+    const block = getWysiwygCurrentBlock(editor);
+    if (action === 'todo') {
+      if (block && block.classList?.contains('wy-task')) {
+        const p = document.createElement('p');
+        const txt = block.querySelector('.wy-task-text')?.textContent || '';
+        p.innerHTML = txt ? esc(txt) : '<br>';
+        block.replaceWith(p);
+        placeCaretAtEnd(p);
+      } else {
+        const txt = block ? block.textContent.trim() : '';
+        const task = createWyTaskEl(txt, false);
+        if (block && block.parentNode === editor) block.replaceWith(task);
+        else editor.appendChild(task);
+        placeCaretAtEnd(task.querySelector('.wy-task-text'));
+      }
+      editor.dispatchEvent(new Event('input', { bubbles: true }));
+      return;
+    }
+
+    const tagMap = { h1: 'H1', h2: 'H2', h3: 'H3', quote: 'BLOCKQUOTE' };
+    const targetTag = tagMap[action];
+    if (!targetTag) return;
+    const nextTag = block && block.tagName === targetTag ? 'P' : targetTag;
+    if (block && block.classList?.contains('wy-task')) {
+      const el = document.createElement(nextTag);
+      const txt = block.querySelector('.wy-task-text')?.textContent || '';
+      el.innerHTML = txt ? esc(txt) : '<br>';
+      block.replaceWith(el);
+      placeCaretAtEnd(el);
+    } else if (block && block.parentNode === editor) {
+      const el = document.createElement(nextTag);
+      el.innerHTML = block.innerHTML || '<br>';
+      block.replaceWith(el);
+      placeCaretAtEnd(el);
+    } else {
+      document.execCommand('formatBlock', false, nextTag);
+    }
+    editor.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+
+  function tryWysiwygMarkdownShortcut(editor) {
+    const block = getWysiwygCurrentBlock(editor);
+    if (!block || block.parentNode !== editor || block.classList?.contains('wy-task')) return false;
+    if (!['P', 'DIV'].includes(block.tagName)) return false;
+    const raw = (block.textContent || '').replace(/\u00a0/g, ' ');
+    const rules = [
+      { re: /^###\s+(.*)$/, make: (m) => { const el = document.createElement('h3'); el.innerHTML = m[1] ? esc(m[1]) : '<br>'; return el; } },
+      { re: /^##\s+(.*)$/, make: (m) => { const el = document.createElement('h2'); el.innerHTML = m[1] ? esc(m[1]) : '<br>'; return el; } },
+      { re: /^#\s+(.*)$/, make: (m) => { const el = document.createElement('h1'); el.innerHTML = m[1] ? esc(m[1]) : '<br>'; return el; } },
+      { re: /^>\s+(.*)$/, make: (m) => { const el = document.createElement('blockquote'); el.innerHTML = m[1] ? esc(m[1]) : '<br>'; return el; } },
+      { re: /^(?:-\s*\[\s*\]|\[\s*\])\s+(.*)$/, make: (m) => createWyTaskEl(m[1], false) },
+      { re: /^[-*]\s+(.*)$/, make: (m) => { const ul = document.createElement('ul'); const li = document.createElement('li'); li.innerHTML = m[1] ? esc(m[1]) : '<br>'; ul.appendChild(li); return ul; } },
+    ];
+    for (const r of rules) {
+      const m = raw.match(r.re);
+      if (m) {
+        const nextEl = r.make(m);
+        block.replaceWith(nextEl);
+        const focusTarget = nextEl.querySelector('.wy-task-text, li') || nextEl;
+        placeCaretAtEnd(focusTarget);
+        return true;
+      }
+    }
+    return false;
   }
 
   function applyMdFormat(ta, action) {
@@ -886,7 +1141,75 @@
     $('drawerExpandBtn').setAttribute('aria-label', state.drawerExpanded ? '还原居中弹窗' : '切换大页面视图');
   }
 
+  function setMdSaveStatus(text, isBusy = false) {
+    const el = $('mdSaveStatus');
+    if (!el) return;
+    el.textContent = text;
+    el.classList.toggle('is-busy', isBusy);
+  }
+
+  async function flushMdAutoSave() {
+    if (state.mdSaveTimer) {
+      clearTimeout(state.mdSaveTimer);
+      state.mdSaveTimer = null;
+    }
+    const it = state.activeItem;
+    if (!it || state.mdDirtyValue === null) return;
+    const nextMd = state.mdDirtyValue;
+    state.mdDirtyValue = null;
+    if (nextMd === (it.markdown || '')) {
+      setMdSaveStatus('已保存');
+      return;
+    }
+    setMdSaveStatus('保存中…', true);
+    try {
+      await api(`/api/items/${encodeURIComponent(it.id)}`, { method: 'PATCH', body: { markdown: nextMd } });
+      if (state.activeItem && state.activeItem.id === it.id) {
+        state.activeItem.markdown = nextMd;
+      }
+      const listItem = state.items.find((x) => x.id === it.id);
+      if (listItem) listItem.markdown = nextMd;
+      renderBoard();
+      setMdSaveStatus('已自动保存');
+    } catch (err) {
+      setMdSaveStatus('保存失败');
+      showToast(err.message);
+    }
+  }
+
+  function scheduleMdAutoSave(nextMd, immediate = false) {
+    state.mdDirtyValue = nextMd;
+    if (state.mdSaveTimer) clearTimeout(state.mdSaveTimer);
+    if (immediate) {
+      flushMdAutoSave();
+      return;
+    }
+    setMdSaveStatus('实时保存中…', true);
+    state.mdSaveTimer = setTimeout(() => {
+      state.mdSaveTimer = null;
+      flushMdAutoSave();
+    }, 1200);
+  }
+
+  function flushMdKeepaliveOnUnload() {
+    const it = state.activeItem;
+    if (!it || state.mdDirtyValue === null) return;
+    const nextMd = state.mdDirtyValue;
+    state.mdDirtyValue = null;
+    if (nextMd === (it.markdown || '')) return;
+    try {
+      fetch(`/api/items/${encodeURIComponent(it.id)}`, {
+        method: 'PATCH',
+        credentials: 'same-origin',
+        keepalive: true,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ markdown: nextMd }),
+      });
+    } catch { /* ignore */ }
+  }
+
   function closeAllOverlays() {
+    flushMdAutoSave();
     hideAllSheets();
     $('itemDrawer').classList.remove('is-open');
     $('itemDrawer').setAttribute('aria-hidden', 'true');
@@ -901,6 +1224,7 @@
   /* ---------- Item Detail Drawer ---------- */
   async function openItemDrawer(id) {
     try {
+      await flushMdAutoSave();
       const detail = await api(`/api/items/${encodeURIComponent(id)}`);
       state.activeItem = detail;
       state.drawerEditMd = false;
@@ -1152,40 +1476,36 @@
 
         <section class="drawer-section drawer-content-section">
           <div class="label-row">
-            <h3 class="section-heading">描述与清单</h3>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <h3 class="section-heading">描述与清单</h3>
+              <span id="mdSaveStatus" class="md-save-status">已保存</span>
+            </div>
             <div style="display:flex;gap:4px;">
               <button type="button" class="btn btn-ghost btn-xs" id="dCopyMdBtn">${icon('copy', 'icon-sm')}复制内容</button>
               <button type="button" class="btn btn-ghost btn-xs" id="dCopyObsBtn">${icon('note', 'icon-sm')}导出 Markdown</button>
-              <button type="button" class="btn btn-secondary btn-xs" id="dToggleMdBtn">${state.drawerEditMd ? '预览' : '编辑'}</button>
+              <button type="button" class="btn btn-ghost btn-xs" id="dToggleMdBtn">${state.drawerEditMd ? '所见即所得' : '源码'}</button>
             </div>
           </div>
-          ${state.drawerEditMd
-            ? `<div class="md-editor-wrap">
-                 <div class="md-toolbar" role="toolbar" aria-label="Markdown 格式工具栏">
-                   <button type="button" class="md-tb-btn mono" data-md-fmt="h1" title="一级标题">H1</button>
-                   <button type="button" class="md-tb-btn mono" data-md-fmt="h2" title="二级标题">H2</button>
-                   <button type="button" class="md-tb-btn mono" data-md-fmt="h3" title="三级标题">H3</button>
-                   <span class="md-tb-sep" aria-hidden="true"></span>
-                   <button type="button" class="md-tb-btn" data-md-fmt="bold" title="加粗 (Ctrl+B)"><strong>B</strong></button>
-                   <button type="button" class="md-tb-btn" data-md-fmt="italic" title="斜体 (Ctrl+I)"><em>I</em></button>
-                   <button type="button" class="md-tb-btn" data-md-fmt="strike" title="删除线"><del>S</del></button>
-                   <button type="button" class="md-tb-btn mono" data-md-fmt="code" title="行内代码">&lt;/&gt;</button>
-                   <span class="md-tb-sep" aria-hidden="true"></span>
-                   <button type="button" class="md-tb-btn" data-md-fmt="todo" title="待办清单">☐ 清单</button>
-                   <button type="button" class="md-tb-btn" data-md-fmt="ul" title="无序列表">• 列表</button>
-                   <button type="button" class="md-tb-btn" data-md-fmt="quote" title="引用块">“ 引用</button>
-                 </div>
-                 <textarea id="dMdTextarea" class="textarea md-textarea" rows="8" placeholder="支持 Markdown；选中文字可右键切换格式，Ctrl+Enter 保存">${esc(it.markdown)}</textarea>
-                 <div class="md-editor-foot">
-                   <span class="helper-text">选中文字右键可快速排版 · Ctrl+Enter 保存</span>
-                   <div style="display:flex;gap:6px;">
-                     <button type="button" class="btn btn-ghost btn-sm" id="dCancelMdBtn">取消</button>
-                     <button type="button" class="btn btn-primary btn-sm" id="dSaveMdBtn">保存</button>
-                   </div>
-                 </div>
-               </div>`
-            : `<div id="dMdPreview" class="md-body md-body-editable" title="双击编辑">${renderInteractiveMarkdown(it.markdown, it.id)}</div>`
-          }
+          <div class="md-editor-wrap">
+            <div class="md-toolbar" role="toolbar" aria-label="Markdown 格式工具栏">
+              <button type="button" class="md-tb-btn mono" data-md-fmt="h1" title="一级标题">H1</button>
+              <button type="button" class="md-tb-btn mono" data-md-fmt="h2" title="二级标题">H2</button>
+              <button type="button" class="md-tb-btn mono" data-md-fmt="h3" title="三级标题">H3</button>
+              <span class="md-tb-sep" aria-hidden="true"></span>
+              <button type="button" class="md-tb-btn" data-md-fmt="bold" title="加粗 (Ctrl+B)"><strong>B</strong></button>
+              <button type="button" class="md-tb-btn" data-md-fmt="italic" title="斜体 (Ctrl+I)"><em>I</em></button>
+              <button type="button" class="md-tb-btn" data-md-fmt="strike" title="删除线"><del>S</del></button>
+              <button type="button" class="md-tb-btn mono" data-md-fmt="code" title="行内代码">&lt;/&gt;</button>
+              <span class="md-tb-sep" aria-hidden="true"></span>
+              <button type="button" class="md-tb-btn" data-md-fmt="todo" title="待办清单">☐ 清单</button>
+              <button type="button" class="md-tb-btn" data-md-fmt="ul" title="无序列表">• 列表</button>
+              <button type="button" class="md-tb-btn" data-md-fmt="quote" title="引用块">“ 引用</button>
+            </div>
+            ${state.drawerEditMd
+              ? `<textarea id="dMdTextarea" class="textarea md-textarea" rows="8" placeholder="Markdown 源码模式，修改自动保存…">${esc(it.markdown)}</textarea>`
+              : `<div id="dMdWysiwyg" class="md-body md-wysiwyg" contenteditable="true" spellcheck="false" data-placeholder="直接开始输入，支持 # 标题、- 列表、- [ ] 清单，选中右键可排版，自动保存…">${renderWysiwygHTML(it.markdown)}</div>`
+            }
+          </div>
           ${it.kind === 'project' ? `
             <form id="dAddSubtaskForm" class="inline-add-row">
               <input id="dSubtaskInput" type="text" class="input" placeholder="添加子任务（开头加 ⚡ 可标记为待讨论）" />
@@ -1291,61 +1611,120 @@
       else completeItem(it.id);
     });
 
-    $('dToggleMdBtn')?.addEventListener('click', () => {
+    $('dToggleMdBtn')?.addEventListener('click', async () => {
+      await flushMdAutoSave();
       state.drawerEditMd = !state.drawerEditMd;
       hideMdContextMenu();
       renderDrawerContent();
       if (state.drawerEditMd) $('dMdTextarea')?.focus();
+      else $('dMdWysiwyg')?.focus();
     });
 
-    $('dCancelMdBtn')?.addEventListener('click', () => {
-      state.drawerEditMd = false;
-      hideMdContextMenu();
-      renderDrawerContent();
-    });
-
-    $('dMdPreview')?.addEventListener('dblclick', (e) => {
-      if (e.target.closest('input[type="checkbox"], a, button')) return;
-      state.drawerEditMd = true;
-      renderDrawerContent();
-      const ta = $('dMdTextarea');
-      if (ta) {
-        ta.focus();
-        ta.setSelectionRange(ta.value.length, ta.value.length);
+    const applyCurrentEditorFormat = (fmt) => {
+      if (state.drawerEditMd) {
+        const ta = $('dMdTextarea');
+        applyMdFormat(ta, fmt);
+        if (ta) scheduleMdAutoSave(ta.value);
+      } else {
+        applyWysiwygFormat($('dMdWysiwyg'), fmt);
       }
-    });
-
-    const saveMarkdown = async () => {
-      const ta = $('dMdTextarea');
-      if (!ta) return;
-      hideMdContextMenu();
-      await api(`/api/items/${encodeURIComponent(it.id)}`, { method: 'PATCH', body: { markdown: ta.value } });
-      state.drawerEditMd = false;
-      showToast('描述已保存');
-      await refreshAll();
     };
-
-    $('dSaveMdBtn')?.addEventListener('click', saveMarkdown);
 
     $('drawerBody').querySelectorAll('.md-toolbar [data-md-fmt]').forEach((btn) => {
       btn.addEventListener('mousedown', (e) => e.preventDefault());
-      btn.addEventListener('click', () => {
-        applyMdFormat($('dMdTextarea'), btn.dataset.mdFmt);
+      btn.addEventListener('click', () => applyCurrentEditorFormat(btn.dataset.mdFmt));
+    });
+
+    const wy = $('dMdWysiwyg');
+    if (wy) {
+      const syncEmptyClass = () => {
+        const isEmpty = !serializeWysiwygToMd(wy);
+        wy.classList.toggle('is-empty', isEmpty);
+      };
+      syncEmptyClass();
+
+      wy.addEventListener('input', () => {
+        tryWysiwygMarkdownShortcut(wy);
+        syncEmptyClass();
+        scheduleMdAutoSave(serializeWysiwygToMd(wy));
       });
+
+      wy.addEventListener('change', (e) => {
+        const cb = e.target.closest('input.wy-cb');
+        if (!cb) return;
+        const row = cb.closest('.wy-task');
+        if (row) {
+          row.classList.toggle('is-done', cb.checked);
+          const txt = row.querySelector('.wy-task-text')?.textContent || '';
+          row.classList.toggle('is-sync', !cb.checked && txt.trim().startsWith('⚡'));
+        }
+        scheduleMdAutoSave(serializeWysiwygToMd(wy), true);
+      });
+
+      wy.addEventListener('paste', (e) => {
+        e.preventDefault();
+        const text = (e.clipboardData || window.clipboardData).getData('text/plain');
+        document.execCommand('insertText', false, text);
+      });
+
+      wy.addEventListener('blur', () => {
+        flushMdAutoSave();
+      });
+
+      wy.addEventListener('keydown', (e) => {
+        if ((e.metaKey || e.ctrlKey) && !e.altKey) {
+          const k = e.key.toLowerCase();
+          if (k === 'b') { e.preventDefault(); applyWysiwygFormat(wy, 'bold'); return; }
+          if (k === 'i') { e.preventDefault(); applyWysiwygFormat(wy, 'italic'); return; }
+          if (k === 'e') { e.preventDefault(); applyWysiwygFormat(wy, 'code'); return; }
+          if (e.shiftKey && k === 'x') { e.preventDefault(); applyWysiwygFormat(wy, 'strike'); return; }
+        }
+        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+          const block = getWysiwygCurrentBlock(wy);
+          if (block && block.classList?.contains('wy-task')) {
+            e.preventDefault();
+            const txt = (block.querySelector('.wy-task-text')?.textContent || '').trim();
+            if (!txt) {
+              const p = document.createElement('p');
+              p.innerHTML = '<br>';
+              block.replaceWith(p);
+              placeCaretAtEnd(p);
+            } else {
+              const nextTask = createWyTaskEl('', false);
+              block.after(nextTask);
+              placeCaretAtEnd(nextTask.querySelector('.wy-task-text'));
+            }
+            scheduleMdAutoSave(serializeWysiwygToMd(wy));
+          }
+        }
+      });
+
+      wy.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        showMdContextMenu(e.clientX, e.clientY);
+      });
+    }
+
+    $('dMdTextarea')?.addEventListener('input', (e) => {
+      scheduleMdAutoSave(e.target.value);
+    });
+
+    $('dMdTextarea')?.addEventListener('blur', () => {
+      flushMdAutoSave();
     });
 
     $('dMdTextarea')?.addEventListener('keydown', (e) => {
       if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
         e.preventDefault();
-        saveMarkdown();
+        flushMdAutoSave();
         return;
       }
       if ((e.metaKey || e.ctrlKey) && !e.altKey) {
         const k = e.key.toLowerCase();
-        if (k === 'b') { e.preventDefault(); applyMdFormat(e.target, 'bold'); }
-        else if (k === 'i') { e.preventDefault(); applyMdFormat(e.target, 'italic'); }
-        else if (k === 'e') { e.preventDefault(); applyMdFormat(e.target, 'code'); }
-        else if (e.shiftKey && k === 'x') { e.preventDefault(); applyMdFormat(e.target, 'strike'); }
+        if (k === 'b') { e.preventDefault(); applyCurrentEditorFormat('bold'); }
+        else if (k === 'i') { e.preventDefault(); applyCurrentEditorFormat('italic'); }
+        else if (k === 'e') { e.preventDefault(); applyCurrentEditorFormat('code'); }
+        else if (e.shiftKey && k === 'x') { e.preventDefault(); applyCurrentEditorFormat('strike'); }
       }
     });
 
@@ -2054,11 +2433,21 @@
     $('mdContextMenu')?.addEventListener('click', (e) => {
       const item = e.target.closest('[data-md-fmt]');
       if (!item) return;
-      applyMdFormat($('dMdTextarea'), item.dataset.mdFmt);
+      if (state.drawerEditMd) {
+        const ta = $('dMdTextarea');
+        applyMdFormat(ta, item.dataset.mdFmt);
+        if (ta) scheduleMdAutoSave(ta.value);
+      } else {
+        applyWysiwygFormat($('dMdWysiwyg'), item.dataset.mdFmt);
+      }
       hideMdContextMenu();
     });
     document.addEventListener('click', (e) => {
       if (!e.target.closest('#mdContextMenu')) hideMdContextMenu();
+    });
+    window.addEventListener('beforeunload', flushMdKeepaliveOnUnload);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') flushMdKeepaliveOnUnload();
     });
     $('drawerExpandBtn').addEventListener('click', () => {
       state.drawerExpanded = !state.drawerExpanded;
