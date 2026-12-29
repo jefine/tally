@@ -44,6 +44,38 @@
     return `<svg class="icon ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
   }
 
+  function loadJSONStorage(key, fallback) {
+    try {
+      const raw = JSON.parse(localStorage.getItem(key) || 'null');
+      if (raw && typeof raw === 'object') return raw;
+    } catch { /* ignore */ }
+    return fallback;
+  }
+
+  function loadVisibleProps() {
+    const fallback = { priority: true, due: true, waiting: true, refs: true, tags: false, source: false, person: false, parent: false, repeat: false, resolution: false };
+    return { ...fallback, ...loadJSONStorage('tally_visible_props', {}) };
+  }
+
+  const PRIORITY_META = [
+    { val: 0, label: '无', cls: 'prio-0' },
+    { val: 1, label: '低', cls: 'prio-1' },
+    { val: 2, label: '中', cls: 'prio-2' },
+    { val: 3, label: '高', cls: 'prio-3' },
+    { val: 4, label: '紧急', cls: 'prio-4' },
+  ];
+
+  function priorityMeta(p) {
+    const n = Number(p) || 0;
+    return PRIORITY_META[Math.max(0, Math.min(4, n))] || PRIORITY_META[0];
+  }
+
+  function defaultKindForColumn(colId) {
+    if (colId === 'issues') return 'issue';
+    if (colId === 'doing') return 'project';
+    return 'quick';
+  }
+
   /* ---------- Application State ---------- */
   const state = {
     auth: { auth_required: false, authenticated: true, totp_enabled: false, totp_from_env: false, password_enabled: false },
@@ -52,6 +84,9 @@
     briefing: null,
     customRefRules: [],
     filter: 'all',
+    filterTag: '',
+    filterOverdue: false,
+    sortBy: localStorage.getItem('tally_sort_by') || 'manual',
     viewMode: localStorage.getItem('tally_view_mode') === 'list' ? 'list' : 'board',
     searchQuery: '',
     searchResults: null,
@@ -61,12 +96,17 @@
     activeItem: null,
     drawerEditMd: false,
     drawerExpanded: false,
-    drawerShowAllProps: false,
+    visibleProps: loadVisibleProps(),
     addingRef: false,
     editingRefIdx: -1,
+    editingLogId: '',
+    addingTag: false,
     mdSaveTimer: null,
     mdDirtyValue: null,
     captureKind: 'quick',
+    captureColTouched: false,
+    captureDraft: loadJSONStorage('tally_capture_draft', null),
+    colDrafts: loadJSONStorage('tally_col_drafts', {}),
     resolveTargetId: null,
     columnSheetMode: 'create',
     columnEditId: null,
@@ -240,12 +280,200 @@
   function presetDueAt(preset) {
     const d = new Date();
     if (preset === '1h') d.setHours(d.getHours() + 1, Math.ceil(d.getMinutes() / 5) * 5, 0, 0);
+    else if (preset === 'today18') d.setHours(18, 0, 0, 0);
     else if (preset === 'tmr9') { d.setDate(d.getDate() + 1); d.setHours(9, 0, 0, 0); }
     else if (preset === 'tmr15') { d.setDate(d.getDate() + 1); d.setHours(15, 0, 0, 0); }
     else if (preset === '3d') { d.setDate(d.getDate() + 3); d.setHours(10, 0, 0, 0); }
     else if (preset === '10d') { d.setDate(d.getDate() + 10); d.setHours(10, 0, 0, 0); }
     const pad = (n) => String(n).padStart(2, '0');
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  function formatFriendlyDue(dueStr) {
+    if (!dueStr) return '';
+    const norm = dueStr.replace('T', ' ').slice(0, 16);
+    const [datePart, timePart] = norm.split(' ');
+    if (!datePart) return norm;
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    const fmt = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+    const todayStr = fmt(now);
+    const tmr = new Date(now); tmr.setDate(tmr.getDate() + 1);
+    const tmrStr = fmt(tmr);
+    const dayAfter = new Date(now); dayAfter.setDate(dayAfter.getDate() + 2);
+    const dayAfterStr = fmt(dayAfter);
+    const t = timePart || '09:00';
+    if (datePart === todayStr) return `今天 ${t}`;
+    if (datePart === tmrStr) return `明天 ${t}`;
+    if (datePart === dayAfterStr) return `后天 ${t}`;
+    return `${datePart} ${t}`;
+  }
+
+  /* ---------- Custom Notion-style Date & Reminder Popover ---------- */
+  const datePickerState = {
+    viewYear: new Date().getFullYear(),
+    viewMonth: new Date().getMonth(),
+    selDate: '',
+    selHour: '09',
+    selMin: '00',
+    onCommit: null,
+  };
+
+  function closeDatePopover() {
+    const pop = $('datePopover');
+    if (pop) pop.hidden = true;
+    datePickerState.onCommit = null;
+  }
+
+  let propPopoverHandler = null;
+  function closePropPopover() {
+    const pop = $('propPopover');
+    if (pop) pop.hidden = true;
+    propPopoverHandler = null;
+  }
+
+  function openPropPopover(anchorEl, html, onClick) {
+    closeDatePopover();
+    const pop = $('propPopover');
+    if (!pop) return;
+    pop.innerHTML = html;
+    pop.hidden = false;
+    propPopoverHandler = onClick;
+    const aRect = anchorEl.getBoundingClientRect();
+    const pRect = pop.getBoundingClientRect();
+    let left = aRect.left;
+    let top = aRect.bottom + 5;
+    if (left + pRect.width > window.innerWidth - 12) {
+      left = Math.max(12, window.innerWidth - pRect.width - 12);
+    }
+    if (top + pRect.height > window.innerHeight - 12) {
+      top = Math.max(12, aRect.top - pRect.height - 5);
+    }
+    pop.style.left = `${left}px`;
+    pop.style.top = `${top}px`;
+  }
+
+  function renderDatePopover() {
+    const pop = $('datePopover');
+    if (!pop || pop.hidden) return;
+    const pad = (n) => String(n).padStart(2, '0');
+    const y = datePickerState.viewYear;
+    const m = datePickerState.viewMonth;
+    const firstDay = new Date(y, m, 1);
+    const startOffset = (firstDay.getDay() + 6) % 7; // Monday = 0
+    const daysInMonth = new Date(y, m + 1, 0).getDate();
+    const prevMonthDays = new Date(y, m, 0).getDate();
+    const now = new Date();
+    const todayKey = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+
+    const cells = [];
+    for (let i = startOffset - 1; i >= 0; i--) {
+      const d = prevMonthDays - i;
+      const dt = new Date(y, m - 1, d);
+      const key = `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}`;
+      cells.push(`<button type="button" class="dp-day is-out${key === datePickerState.selDate ? ' is-selected' : ''}" data-dp-date="${key}">${d}</button>`);
+    }
+    for (let d = 1; d <= daysInMonth; d++) {
+      const key = `${y}-${pad(m + 1)}-${pad(d)}`;
+      const cls = ['dp-day'];
+      if (key === todayKey) cls.push('is-today');
+      if (key === datePickerState.selDate) cls.push('is-selected');
+      cells.push(`<button type="button" class="${cls.join(' ')}" data-dp-date="${key}">${d}</button>`);
+    }
+    const rem = (7 - (cells.length % 7)) % 7;
+    for (let d = 1; d <= rem; d++) {
+      const dt = new Date(y, m + 1, d);
+      const key = `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}`;
+      cells.push(`<button type="button" class="dp-day is-out${key === datePickerState.selDate ? ' is-selected' : ''}" data-dp-date="${key}">${d}</button>`);
+    }
+
+    pop.innerHTML = `
+      <div class="dp-presets">
+        <button type="button" class="dp-preset" data-dp-preset="1h">1小时后</button>
+        <button type="button" class="dp-preset" data-dp-preset="today18">今天 18:00</button>
+        <button type="button" class="dp-preset" data-dp-preset="tmr9">明天 09:00</button>
+        <button type="button" class="dp-preset" data-dp-preset="tmr15">明天 15:00</button>
+        <button type="button" class="dp-preset" data-dp-preset="3d">3天后</button>
+        <button type="button" class="dp-preset" data-dp-preset="10d">10天后</button>
+      </div>
+      <div class="dp-cal">
+        <div class="dp-cal-head">
+          <span class="dp-cal-title">${y}年 ${m + 1}月</span>
+          <div class="dp-cal-nav">
+            <button type="button" class="dp-nav-btn" data-dp-nav="prev" aria-label="上个月">${icon('arrowLeft', 'icon-sm')}</button>
+            <button type="button" class="dp-nav-btn dp-today-btn" data-dp-nav="today">今天</button>
+            <button type="button" class="dp-nav-btn" data-dp-nav="next" aria-label="下个月">${icon('arrowRight', 'icon-sm')}</button>
+          </div>
+        </div>
+        <div class="dp-weekdays">
+          <span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span>
+        </div>
+        <div class="dp-days">${cells.join('')}</div>
+      </div>
+      <div class="dp-time-bar">
+        <div class="dp-time-inputs">
+          <span class="dp-time-label">${icon('clock', 'icon-sm')}时间</span>
+          <input type="number" min="0" max="23" class="dp-num mono" id="dpHourInput" value="${datePickerState.selHour}" aria-label="小时" />
+          <span class="dp-colon mono">:</span>
+          <input type="number" min="0" max="59" step="5" class="dp-num mono" id="dpMinInput" value="${datePickerState.selMin}" aria-label="分钟" />
+        </div>
+        <div class="dp-quick-times">
+          <button type="button" class="dp-qtime mono" data-dp-time="09:00">09:00</button>
+          <button type="button" class="dp-qtime mono" data-dp-time="14:00">14:00</button>
+          <button type="button" class="dp-qtime mono" data-dp-time="15:00">15:00</button>
+          <button type="button" class="dp-qtime mono" data-dp-time="18:00">18:00</button>
+        </div>
+      </div>
+      <div class="dp-foot">
+        <button type="button" class="btn btn-ghost btn-xs btn-danger-ghost" data-dp-clear="1">清除</button>
+        <button type="button" class="btn btn-primary btn-xs" data-dp-apply="1">确定</button>
+      </div>
+    `;
+  }
+
+  function openDatePopover(anchorEl, currentVal, onCommit) {
+    const pop = $('datePopover');
+    if (!pop) return;
+    const pad = (n) => String(n).padStart(2, '0');
+    const norm = String(currentVal || '').replace('T', ' ').trim();
+    const now = new Date();
+    if (norm && /^\d{4}-\d{2}-\d{2}/.test(norm)) {
+      const [dPart, tPart] = norm.split(' ');
+      const [yy, mm] = dPart.split('-').map(Number);
+      datePickerState.viewYear = yy;
+      datePickerState.viewMonth = mm - 1;
+      datePickerState.selDate = dPart;
+      if (tPart && /^\d{2}:\d{2}/.test(tPart)) {
+        const [hh, mi] = tPart.split(':');
+        datePickerState.selHour = hh;
+        datePickerState.selMin = mi;
+      } else {
+        datePickerState.selHour = '09';
+        datePickerState.selMin = '00';
+      }
+    } else {
+      datePickerState.viewYear = now.getFullYear();
+      datePickerState.viewMonth = now.getMonth();
+      datePickerState.selDate = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+      datePickerState.selHour = pad(Math.min(23, now.getHours() + 1));
+      datePickerState.selMin = '00';
+    }
+    datePickerState.onCommit = onCommit;
+    pop.hidden = false;
+    renderDatePopover();
+
+    const aRect = anchorEl.getBoundingClientRect();
+    const pRect = pop.getBoundingClientRect();
+    let left = aRect.left;
+    let top = aRect.bottom + 6;
+    if (left + pRect.width > window.innerWidth - 12) {
+      left = Math.max(12, window.innerWidth - pRect.width - 12);
+    }
+    if (top + pRect.height > window.innerHeight - 12) {
+      top = Math.max(12, aRect.top - pRect.height - 6);
+    }
+    pop.style.left = `${left}px`;
+    pop.style.top = `${top}px`;
   }
 
   function dueAtToLocalInput(s) {
@@ -807,6 +1035,22 @@
       btn.classList.toggle('is-active', active);
       btn.setAttribute('aria-selected', active ? 'true' : 'false');
     });
+
+    const ovBtn = $('overdueFilterBtn');
+    if (ovBtn) ovBtn.classList.toggle('is-active', state.filterOverdue);
+
+    const tagBtn = $('tagFilterBtn');
+    if (tagBtn) {
+      tagBtn.classList.toggle('is-active', !!state.filterTag);
+      tagBtn.textContent = state.filterTag ? `标签：${state.filterTag}` : '标签';
+    }
+
+    const sortBtn = $('sortBtn');
+    if (sortBtn) {
+      const sortLabels = { manual: '排序', priority: '按优先级', due: '按提醒时间', updated: '按最近更新' };
+      sortBtn.classList.toggle('is-active', state.sortBy !== 'manual');
+      sortBtn.textContent = sortLabels[state.sortBy] || '排序';
+    }
   }
 
   function renderBriefing() {
@@ -869,9 +1113,29 @@
   }
 
   function itemPassesFilter(it) {
-    if (state.filter === 'all') return true;
-    if (state.filter === 'review') return it.needs_review;
-    return it.kind === state.filter;
+    if (state.filter === 'review' && !it.needs_review) return false;
+    if (state.filter !== 'all' && state.filter !== 'review' && it.kind !== state.filter) return false;
+    if (state.filterOverdue && !it.is_overdue) return false;
+    if (state.filterTag && !(it.tags || []).includes(state.filterTag)) return false;
+    return true;
+  }
+
+  function sortColumnItems(list) {
+    const arr = [...list];
+    if (state.sortBy === 'priority') {
+      arr.sort((a, b) => (b.priority || 0) - (a.priority || 0) || (a.position || 0) - (b.position || 0));
+    } else if (state.sortBy === 'due') {
+      arr.sort((a, b) => {
+        const da = a.due_at || a.due || '9999-99-99';
+        const db = b.due_at || b.due || '9999-99-99';
+        return da.localeCompare(db) || (b.priority || 0) - (a.priority || 0);
+      });
+    } else if (state.sortBy === 'updated') {
+      arr.sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')));
+    } else {
+      arr.sort((a, b) => (a.position || 0) - (b.position || 0) || String(b.updated_at || '').localeCompare(String(a.updated_at || '')));
+    }
+    return arr;
   }
 
   function renderCard(it, opts = {}) {
@@ -881,6 +1145,10 @@
 
     const badges = [`<span class="badge ${it.kind === 'issue' ? 'badge-amber' : it.kind === 'project' ? 'badge-teal' : 'badge-neutral'}">${icon(kindIcon(it.kind), 'icon-sm')}${esc(kindLabel(it.kind))}</span>`];
 
+    if (it.priority > 0) {
+      const pm = priorityMeta(it.priority);
+      badges.push(`<span class="prio-badge ${pm.cls}"><span class="prio-dot"></span>${pm.label}</span>`);
+    }
     if (it.needs_review) {
       badges.push(`<span class="badge badge-teal">待审核</span>`);
     }
@@ -982,6 +1250,10 @@
     if (it.needs_review) classes.push('is-review');
     const kindCls = it.kind === 'issue' ? 'badge-amber' : it.kind === 'project' ? 'badge-teal' : 'badge-neutral';
     const meta = [];
+    if (it.priority > 0) {
+      const pm = priorityMeta(it.priority);
+      meta.push(`<span class="prio-badge ${pm.cls}"><span class="prio-dot"></span>${pm.label}</span>`);
+    }
     if (it.needs_review) meta.push(`<span class="badge badge-teal">待审核</span>`);
     if (it.source) meta.push(`<span class="badge badge-amber">${esc(it.source)}</span>`);
     if (it.is_overdue && !opts.isArchived) {
@@ -1061,6 +1333,9 @@
     state.items.filter(itemPassesFilter).forEach((it) => {
       if (byCol[it.column_id]) byCol[it.column_id].push(it);
     });
+    Object.keys(byCol).forEach((cid) => {
+      byCol[cid] = sortColumnItems(byCol[cid]);
+    });
 
     // Mobile tab strip (includes active + folded columns for single-hand switching)
     mobileTabs.innerHTML = state.columns.map((c) => {
@@ -1069,29 +1344,131 @@
       return `<button type="button" class="chip ${isActive ? 'is-active' : ''}" data-mobile-col="${esc(c.id)}">${esc(c.name)} <span class="chip-count mono">${cnt}</span></button>`;
     }).join('');
 
+    const renderQuickAddForCol = (col) => {
+      if (col.is_archive) return '';
+      const draft = state.colDrafts[col.id];
+      const hasDraftText = !!(draft && (draft.title || '').trim());
+      const draftKind = draft?.kind || defaultKindForColumn(col.id);
+      return draft?.open
+        ? `
+          <form class="col-quick-form" data-col-quick-form="${esc(col.id)}">
+            <textarea class="col-quick-input" rows="2" placeholder="输入卡片标题，回车创建…" data-col-draft-input="${esc(col.id)}">${esc(draft.title || '')}</textarea>
+            <div class="col-quick-bar">
+              <div class="col-quick-kinds" role="radiogroup" aria-label="卡片类型">
+                ${['quick', 'issue', 'project'].map((k) => `
+                  <button type="button" class="col-kind-pill${draftKind === k ? ' is-active' : ''}" data-col-draft-kind="${k}" data-col-id="${esc(col.id)}">${esc(kindLabel(k))}</button>
+                `).join('')}
+              </div>
+              <div class="col-quick-acts">
+                <button type="button" class="btn btn-ghost btn-xs" data-col-draft-expand="${esc(col.id)}" title="在完整表单中继续编辑">展开</button>
+                <button type="button" class="col-action-btn" data-col-draft-discard="${esc(col.id)}" title="丢弃草稿">${icon('x', 'icon-sm')}</button>
+                <button type="submit" class="btn btn-primary btn-xs">添加</button>
+              </div>
+            </div>
+          </form>`
+        : `
+          <button type="button" class="col-add-btn${hasDraftText ? ' has-draft' : ''}" data-col-quick-open="${esc(col.id)}">
+            ${icon('plus', 'icon-sm')}
+            <span>${hasDraftText ? `继续编辑草稿：${esc(draft.title.trim().slice(0, 18))}` : '添加卡片'}</span>
+          </button>`;
+    };
+
+    if (!isList) {
+      // Horizontal single-row Kanban board: active columns + collapsible folded rails + rightmost "+ 添加列表"
+      foldedGrid.hidden = true;
+      const activeHTML = activeCols.map((col, idx) => {
+        const list = byCol[col.id] || [];
+        const hiddenMobile = col.id !== state.mobileColId ? 'is-mobile-hidden' : '';
+        const itemsHTML = list.length
+          ? list.map((it) => renderCard(it)).join('')
+          : `<div class="col-empty">拖动卡片到此，或点击下方「添加卡片」</div>`;
+        return `
+          <div class="column-bed ${hiddenMobile}" data-drop-col="${esc(col.id)}">
+            <div class="column-head">
+              <div class="column-title-wrap">
+                <h2 class="column-title">${esc(col.name)}</h2>
+                <span class="column-count mono">${list.length}</span>
+              </div>
+              <div class="column-actions">
+                ${idx > 0 ? `<button type="button" class="col-action-btn" data-col-move="left" data-col-id="${esc(col.id)}" title="左移">${icon('arrowLeft', 'icon-sm')}</button>` : ''}
+                ${idx < activeCols.length - 1 ? `<button type="button" class="col-action-btn" data-col-move="right" data-col-id="${esc(col.id)}" title="右移">${icon('arrowRight', 'icon-sm')}</button>` : ''}
+                <button type="button" class="col-action-btn" data-col-rename="${esc(col.id)}" title="重命名列">${icon('edit', 'icon-sm')}</button>
+                <button type="button" class="col-action-btn" data-col-delete="${esc(col.id)}" title="删除列">${icon('trash', 'icon-sm')}</button>
+              </div>
+            </div>
+            <div class="col-cards">
+              ${itemsHTML}
+            </div>
+            ${renderQuickAddForCol(col)}
+          </div>`;
+      }).join('');
+
+      const railsHTML = foldedCols.map((col) => {
+        const list = byCol[col.id] || [];
+        const isOpen = !!state.foldedOpen[col.id] || (window.innerWidth < 640 && col.id === state.mobileColId);
+        const hiddenMobile = window.innerWidth < 640 && col.id !== state.mobileColId ? 'is-mobile-hidden' : '';
+        if (!isOpen) {
+          return `
+            <div class="column-rail is-collapsed ${hiddenMobile}" data-drop-col="${esc(col.id)}" data-toggle-folded="${esc(col.id)}" role="button" tabindex="0" title="点击展开「${esc(col.name)}」，也可直接拖入卡片">
+              <span class="rail-count mono">${list.length}</span>
+              <span class="rail-title">${esc(col.name)}</span>
+              <span class="rail-chevron">${icon('chevronRight', 'icon-sm')}</span>
+            </div>`;
+        }
+        return `
+          <div class="column-bed is-folded-expanded ${hiddenMobile}" data-drop-col="${esc(col.id)}">
+            <div class="column-head">
+              <div class="column-title-wrap">
+                <h2 class="column-title">${esc(col.name)}</h2>
+                <span class="column-count mono">${list.length}</span>
+              </div>
+              <div class="column-actions" style="opacity:1;">
+                <button type="button" class="col-action-btn" data-col-rename="${esc(col.id)}" title="重命名列">${icon('edit', 'icon-sm')}</button>
+                <button type="button" class="col-action-btn" data-toggle-folded="${esc(col.id)}" title="折叠为窄栏">${icon('arrowLeft', 'icon-sm')}</button>
+              </div>
+            </div>
+            <div class="col-cards">
+              ${list.length ? list.map((it) => renderCard(it, { isArchived: col.is_archive })).join('') : `<div class="col-empty">暂无卡片，可直接拖入</div>`}
+            </div>
+            ${renderQuickAddForCol(col)}
+          </div>`;
+      }).join('');
+
+      const addColRailHTML = `
+        <button type="button" class="board-add-col-btn" data-open-add-col="1">
+          ${icon('plus', 'icon-sm')}
+          <span>添加列表</span>
+        </button>`;
+
+      activeGrid.innerHTML = activeHTML + railsHTML + addColRailHTML;
+      return;
+    }
+
+    // List View
+    foldedGrid.hidden = false;
     activeGrid.innerHTML = activeCols.map((col, idx) => {
       const list = byCol[col.id] || [];
-      const hiddenMobile = !isList && col.id !== state.mobileColId ? 'is-mobile-hidden' : '';
       const itemsHTML = list.length
-        ? list.map((it) => (isList ? renderListRow(it) : renderCard(it))).join('')
-        : `<div class="col-empty">拖动卡片到此，或点击「新建卡片」</div>`;
+        ? list.map((it) => renderListRow(it)).join('')
+        : `<div class="col-empty">拖动卡片到此，或点击下方「添加卡片」</div>`;
       return `
-        <div class="column-bed ${isList ? 'is-list-group' : ''} ${hiddenMobile}" data-drop-col="${esc(col.id)}">
+        <div class="column-bed is-list-group" data-drop-col="${esc(col.id)}">
           <div class="column-head">
             <div class="column-title-wrap">
               <h2 class="column-title">${esc(col.name)}</h2>
               <span class="column-count mono">${list.length}</span>
             </div>
             <div class="column-actions">
-              ${idx > 0 ? `<button type="button" class="col-action-btn" data-col-move="left" data-col-id="${esc(col.id)}" title="${isList ? '上移' : '左移'}">${icon('arrowLeft', 'icon-sm')}</button>` : ''}
-              ${idx < activeCols.length - 1 ? `<button type="button" class="col-action-btn" data-col-move="right" data-col-id="${esc(col.id)}" title="${isList ? '下移' : '右移'}">${icon('arrowRight', 'icon-sm')}</button>` : ''}
+              ${idx > 0 ? `<button type="button" class="col-action-btn" data-col-move="left" data-col-id="${esc(col.id)}" title="上移">${icon('arrowLeft', 'icon-sm')}</button>` : ''}
+              ${idx < activeCols.length - 1 ? `<button type="button" class="col-action-btn" data-col-move="right" data-col-id="${esc(col.id)}" title="下移">${icon('arrowRight', 'icon-sm')}</button>` : ''}
               <button type="button" class="col-action-btn" data-col-rename="${esc(col.id)}" title="重命名列">${icon('edit', 'icon-sm')}</button>
               <button type="button" class="col-action-btn" data-col-delete="${esc(col.id)}" title="删除列">${icon('trash', 'icon-sm')}</button>
             </div>
           </div>
-          <div class="${isList ? 'list-rows' : 'col-cards'}">
+          <div class="list-rows">
             ${itemsHTML}
           </div>
+          ${renderQuickAddForCol(col)}
         </div>`;
     }).join('');
 
@@ -1110,8 +1487,8 @@
             <span class="col-action-btn" data-col-rename="${esc(col.id)}" title="重命名列">${icon('edit', 'icon-sm')}</span>
           </button>
           ${isOpen ? `
-            <div class="${isList ? 'list-rows folded-list-body' : 'folded-body'}">
-              ${list.length ? list.map((it) => (isList ? renderListRow(it, { isArchived: col.is_archive }) : renderCard(it, { isArchived: col.is_archive }))).join('') : `<div class="col-empty" style="grid-column:1/-1;">暂无条目</div>`}
+            <div class="list-rows folded-list-body">
+              ${list.length ? list.map((it) => renderListRow(it, { isArchived: col.is_archive })).join('') : `<div class="col-empty">暂无条目</div>`}
             </div>` : ''}
         </div>`;
     }).join('');
@@ -1141,13 +1518,6 @@
     $('drawerExpandBtn').setAttribute('aria-label', state.drawerExpanded ? '还原居中弹窗' : '切换大页面视图');
   }
 
-  function setMdSaveStatus(text, isBusy = false) {
-    const el = $('mdSaveStatus');
-    if (!el) return;
-    el.textContent = text;
-    el.classList.toggle('is-busy', isBusy);
-  }
-
   async function flushMdAutoSave() {
     if (state.mdSaveTimer) {
       clearTimeout(state.mdSaveTimer);
@@ -1157,11 +1527,7 @@
     if (!it || state.mdDirtyValue === null) return;
     const nextMd = state.mdDirtyValue;
     state.mdDirtyValue = null;
-    if (nextMd === (it.markdown || '')) {
-      setMdSaveStatus('已保存');
-      return;
-    }
-    setMdSaveStatus('保存中…', true);
+    if (nextMd === (it.markdown || '')) return;
     try {
       await api(`/api/items/${encodeURIComponent(it.id)}`, { method: 'PATCH', body: { markdown: nextMd } });
       if (state.activeItem && state.activeItem.id === it.id) {
@@ -1170,10 +1536,8 @@
       const listItem = state.items.find((x) => x.id === it.id);
       if (listItem) listItem.markdown = nextMd;
       renderBoard();
-      setMdSaveStatus('已自动保存');
     } catch (err) {
-      setMdSaveStatus('保存失败');
-      showToast(err.message);
+      showToast(`保存失败：${err.message}`);
     }
   }
 
@@ -1184,11 +1548,10 @@
       flushMdAutoSave();
       return;
     }
-    setMdSaveStatus('实时保存中…', true);
     state.mdSaveTimer = setTimeout(() => {
       state.mdSaveTimer = null;
       flushMdAutoSave();
-    }, 1200);
+    }, 350);
   }
 
   function flushMdKeepaliveOnUnload() {
@@ -1214,10 +1577,13 @@
     $('itemDrawer').classList.remove('is-open');
     $('itemDrawer').setAttribute('aria-hidden', 'true');
     state.activeItem = null;
-    state.drawerShowAllProps = false;
     state.addingRef = false;
     state.editingRefIdx = -1;
+    state.editingLogId = '';
+    state.addingTag = false;
     hideMdContextMenu();
+    closeDatePopover();
+    closePropPopover();
     syncBackdrop();
   }
 
@@ -1228,10 +1594,13 @@
       const detail = await api(`/api/items/${encodeURIComponent(id)}`);
       state.activeItem = detail;
       state.drawerEditMd = false;
-      state.drawerShowAllProps = false;
       state.addingRef = false;
       state.editingRefIdx = -1;
+      state.editingLogId = '';
+      state.addingTag = false;
       hideMdContextMenu();
+      closeDatePopover();
+      closePropPopover();
       hideAllSheets();
       renderDrawerContent();
       $('itemDrawer').classList.add('is-open');
@@ -1255,49 +1624,57 @@
     const projects = state.items.filter((x) => x.kind === 'project' && x.id !== it.id);
     const knownPersons = [...new Set(state.items.map((x) => (x.person || '').trim()).filter(Boolean))];
     const knownSources = [...new Set(state.items.map((x) => (x.source || '').trim()).filter(Boolean))];
-    const showAll = state.drawerShowAllProps;
+    const vp = state.visibleProps;
     const isArchived = state.columns.find((c) => c.id === it.column_id)?.is_archive;
 
-    const showSource = showAll || !!it.source || it.kind === 'issue';
-    const showPerson = showAll || !!it.person;
-    const showParent = it.kind !== 'project' && (showAll || !!it.parent_id);
-    const showRepeat = it.kind === 'quick' && (showAll || !!it.repeat);
-    const showResolution = showAll || !!it.resolution || isArchived;
-    const hiddenPropCount =
-      (!showSource ? 1 : 0) +
-      (!showPerson ? 1 : 0) +
-      (it.kind !== 'project' && !showParent ? 1 : 0) +
-      (it.kind === 'quick' && !showRepeat ? 1 : 0) +
-      (!showResolution ? 1 : 0);
+    const showPriority = vp.priority || (it.priority || 0) > 0;
+    const showDue = vp.due || !!it.due_at;
+    const showWaiting = vp.waiting || !!it.waiting_on;
+    const showRefs = vp.refs || (it.refs || []).length > 0 || state.addingRef || state.editingRefIdx >= 0;
+    const showTags = vp.tags || (it.tags || []).length > 0 || state.addingTag;
+    const showSource = vp.source || !!it.source || it.kind === 'issue';
+    const showPerson = vp.person || !!it.person;
+    const showParent = it.kind !== 'project' && (vp.parent || !!it.parent_id);
+    const showRepeat = it.kind === 'quick' && (vp.repeat || !!it.repeat);
+    const showResolution = vp.resolution || !!it.resolution || isArchived;
 
+    const parentObj = projects.find((p) => p.id === it.parent_id);
     const parentRow = showParent
       ? `
         <div class="prop-row">
-          <label class="prop-key" for="dParentSelect">${icon('corner', 'icon-sm')}<span>所属项目</span></label>
+          <span class="prop-key">${icon('corner', 'icon-sm')}<span>所属项目</span></span>
           <div class="prop-val">
-            <select id="dParentSelect" class="prop-input prop-select">
-              <option value="">空</option>
-              ${projects.map((p) => `<option value="${esc(p.id)}" ${p.id === it.parent_id ? 'selected' : ''}>${esc(p.id)} · ${esc(p.title)}</option>`).join('')}
-            </select>
+            <button type="button" id="dParentTrigger" class="prop-select-btn${parentObj ? '' : ' is-empty'}">
+              <span class="prop-select-label">${parentObj ? `${esc(parentObj.id)} · ${esc(parentObj.title)}` : '空'}</span>
+              ${icon('chevronDown', 'icon-sm')}
+            </button>
           </div>
         </div>`
       : '';
 
+    const repeatText = it.repeat ? repeatLabel(it.repeat) : '不重复';
     const repeatRow = showRepeat
       ? `
         <div class="prop-row">
-          <label class="prop-key" for="dRepeatSelect">${icon('repeat', 'icon-sm')}<span>周期重复</span></label>
+          <span class="prop-key">${icon('repeat', 'icon-sm')}<span>周期重复</span></span>
           <div class="prop-val">
-            <select id="dRepeatSelect" class="prop-input prop-select">
-              <option value="" ${it.repeat === '' ? 'selected' : ''}>不重复</option>
-              <option value="daily" ${it.repeat === 'daily' ? 'selected' : ''}>每天</option>
-              <option value="weekdays" ${it.repeat === 'weekdays' ? 'selected' : ''}>每个工作日</option>
-              <option value="weekly" ${it.repeat === 'weekly' ? 'selected' : ''}>每周</option>
-              <option value="monthly" ${it.repeat === 'monthly' ? 'selected' : ''}>每月</option>
-            </select>
+            <button type="button" id="dRepeatTrigger" class="prop-select-btn${it.repeat ? '' : ' is-empty'}">
+              <span class="prop-select-label">${esc(repeatText)}</span>
+              ${icon('chevronDown', 'icon-sm')}
+            </button>
           </div>
         </div>`
       : '';
+
+    const tagsChipsHTML = (it.tags || []).map((t, idx) => `
+      <span class="prop-tag-chip">
+        <span>${esc(t)}</span>
+        <button type="button" class="prop-ref-act" data-del-tag="${idx}" title="移除标签">${icon('x', 'icon-sm')}</button>
+      </span>`).join('');
+
+    const tagAddHTML = state.addingTag
+      ? `<form id="dAddTagForm" class="prop-tag-form"><input id="dTagInput" type="text" class="prop-tag-input" maxlength="24" placeholder="输入标签按回车" /></form>`
+      : `<button type="button" id="dStartAddTagBtn" class="prop-inline-add">+ 添加标签</button>`;
 
     const childrenHTML = it.kind === 'project'
       ? `
@@ -1374,66 +1751,111 @@
             : lg.actor === 'system'
               ? `<span class="badge badge-neutral">系统</span>`
               : '';
+          if (state.editingLogId === lg.id) {
+            return `
+              <form class="log-edit-form" data-save-log-form="${esc(lg.id)}">
+                <div class="log-meta">
+                  <span class="mono">${esc(lg.created_at)}</span>
+                  ${actorBadge}
+                </div>
+                <textarea class="textarea log-edit-textarea" rows="2" required>${esc(lg.text)}</textarea>
+                <div class="log-edit-actions">
+                  <button type="button" class="btn btn-ghost btn-xs" data-cancel-log-edit="1">取消</button>
+                  <button type="submit" class="btn btn-primary btn-xs">保存</button>
+                </div>
+              </form>`;
+          }
           return `
             <div class="log-row">
               <div class="log-meta">
                 <span class="mono">${esc(lg.created_at)}</span>
                 ${actorBadge}
                 ${lg.evidence ? `<span class="mono">${esc(lg.evidence)}</span>` : ''}
+                <span class="log-row-actions">
+                  <button type="button" class="col-action-btn" data-edit-log="${esc(lg.id)}" title="编辑记录">${icon('edit', 'icon-sm')}</button>
+                  <button type="button" class="col-action-btn" data-del-log="${esc(lg.id)}" title="删除记录">${icon('trash', 'icon-sm')}</button>
+                </span>
               </div>
               <div class="log-text">${esc(lg.text)}</div>
             </div>`;
         }).join('')
       : `<p class="helper-text">暂无活动记录</p>`;
 
+    const primaryActionsEl = $('drawerPrimaryActions');
+    if (primaryActionsEl) {
+      primaryActionsEl.innerHTML = `
+        ${it.needs_review ? `<button type="button" class="btn btn-primary btn-xs" id="dConfirmReviewBtn">确认收入</button>` : ''}
+        ${!isArchived ? `<button type="button" class="btn btn-secondary btn-xs" id="dDoneBtn">${it.kind === 'quick' && it.repeat ? '完成本期' : it.kind === 'issue' ? '标记解决' : '归档'}</button>` : ''}
+      `;
+    }
+
+    const statusBadgesHTML = [
+      it.needs_review ? `<span class="badge badge-teal">待审核</span>` : '',
+      it.is_stale ? `<span class="badge badge-amber">${it.stale_days} 天未动</span>` : '',
+      it.is_overdue ? `<span class="badge badge-danger">已逾期</span>` : '',
+    ].filter(Boolean).join('');
+
     $('drawerBody').innerHTML = `
       <div class="drawer-main">
         <section class="drawer-section drawer-header-block">
-          <div class="label-row">
-            <div class="card-badges">
-              ${it.needs_review ? `<span class="badge badge-teal">待审核</span>` : ''}
-              ${it.is_stale ? `<span class="badge badge-amber">${it.stale_days} 天未动</span>` : ''}
-              ${it.is_overdue ? `<span class="badge badge-danger">已逾期</span>` : ''}
-            </div>
-            <div style="display:flex;gap:6px;">
-              ${it.needs_review ? `<button type="button" class="btn btn-primary btn-sm" id="dConfirmReviewBtn">确认收入</button>` : ''}
-              ${!isArchived ? `<button type="button" class="btn btn-secondary btn-sm" id="dDoneBtn">${it.kind === 'quick' && it.repeat ? '完成本期' : it.kind === 'issue' ? '标记解决' : '归档'}</button>` : ''}
-            </div>
-          </div>
+          ${statusBadgesHTML ? `<div class="card-badges">${statusBadgesHTML}</div>` : ''}
           <input id="dTitleInput" type="text" class="drawer-title-input" value="${esc(it.title)}" maxlength="200" aria-label="标题" />
 
           <div class="prop-table" aria-label="卡片属性">
-            <div class="prop-row">
-              <label class="prop-key" for="dDueAtInput">${icon('clock', 'icon-sm')}<span>提醒时间</span></label>
-              <div class="prop-val prop-val-due">
-                <input id="dDueAtInput" type="datetime-local" class="prop-input input-mono" value="${esc(dueAtToLocalInput(it.due_at))}" />
-                <div class="quick-time-row">
-                  <button type="button" class="mini-chip" data-d-due="1h">1h</button>
-                  <button type="button" class="mini-chip" data-d-due="tmr9">明早</button>
-                  <button type="button" class="mini-chip" data-d-due="3d">3天</button>
-                  <button type="button" class="mini-chip" data-d-due="10d">10天</button>
-                  ${it.due_at ? `<button type="button" class="mini-chip" data-d-due="clear">清除</button>` : ''}
+            ${showPriority ? `
+              <div class="prop-row">
+                <span class="prop-key">${icon('bolt', 'icon-sm')}<span>优先级</span></span>
+                <div class="prop-val">
+                  <button type="button" id="dPriorityTrigger" class="prop-select-btn${(it.priority || 0) > 0 ? '' : ' is-empty'}">
+                    ${(it.priority || 0) > 0
+                      ? `<span class="prio-badge ${priorityMeta(it.priority).cls}"><span class="prio-dot"></span>${priorityMeta(it.priority).label}</span>`
+                      : `<span class="prop-select-label">无</span>`}
+                    ${icon('chevronDown', 'icon-sm')}
+                  </button>
                 </div>
-              </div>
-            </div>
+              </div>` : ''}
 
-            <div class="prop-row">
-              <label class="prop-key" for="dWaitingInput">${icon('alert', 'icon-sm')}<span>等待回复</span></label>
-              <div class="prop-val">
-                <input id="dWaitingInput" type="text" class="prop-input" value="${esc(it.waiting_on)}" placeholder="空" />
-              </div>
-            </div>
-
-            <div class="prop-row prop-row-top">
-              <span class="prop-key">${icon('link', 'icon-sm')}<span>相关链接</span></span>
-              <div class="prop-val prop-val-refs">
-                <div class="prop-refs-wrap">
-                  ${refsChipsHTML}
-                  <button type="button" id="dStartAddRefBtn" class="mini-chip prop-add-ref-btn">+ 添加链接</button>
+            ${showDue ? `
+              <div class="prop-row">
+                <span class="prop-key">${icon('clock', 'icon-sm')}<span>提醒时间</span></span>
+                <div class="prop-val prop-val-due">
+                  <button type="button" id="dDueTrigger" class="prop-due-btn${it.due_at ? '' : ' is-empty'}${it.is_overdue && !isArchived ? ' is-overdue' : ''}">
+                    <span class="mono">${it.due_at ? esc(formatFriendlyDue(it.due_at)) : '空'}</span>
+                  </button>
+                  ${it.due_at ? `<button type="button" id="dDueClearBtn" class="prop-due-clear" title="清除提醒时间" aria-label="清除提醒时间">${icon('x', 'icon-sm')}</button>` : ''}
                 </div>
-                ${refInlineFormHTML}
-              </div>
-            </div>
+              </div>` : ''}
+
+            ${showWaiting ? `
+              <div class="prop-row">
+                <label class="prop-key" for="dWaitingInput">${icon('alert', 'icon-sm')}<span>等待回复</span></label>
+                <div class="prop-val">
+                  <input id="dWaitingInput" type="text" class="prop-input" value="${esc(it.waiting_on)}" placeholder="空" />
+                </div>
+              </div>` : ''}
+
+            ${showRefs ? `
+              <div class="prop-row prop-row-top">
+                <span class="prop-key">${icon('link', 'icon-sm')}<span>相关链接</span></span>
+                <div class="prop-val prop-val-refs">
+                  <div class="prop-refs-wrap">
+                    ${refsChipsHTML}
+                    <button type="button" id="dStartAddRefBtn" class="prop-inline-add">+ 添加链接</button>
+                  </div>
+                  ${refInlineFormHTML}
+                </div>
+              </div>` : ''}
+
+            ${showTags ? `
+              <div class="prop-row prop-row-top">
+                <span class="prop-key">${icon('edit', 'icon-sm')}<span>标签</span></span>
+                <div class="prop-val">
+                  <div class="prop-refs-wrap">
+                    ${tagsChipsHTML}
+                    ${tagAddHTML}
+                  </div>
+                </div>
+              </div>` : ''}
 
             ${showSource ? `
               <div class="prop-row">
@@ -1458,13 +1880,13 @@
               <div class="prop-row prop-row-top">
                 <label class="prop-key" for="dResolutionInput">${icon('check', 'icon-sm')}<span>解决结论</span></label>
                 <div class="prop-val">
-                  <textarea id="dResolutionInput" class="prop-input prop-textarea" rows="2" placeholder="记录最终处理结论，归档后可直接搜索">${esc(it.resolution)}</textarea>
+                  <textarea id="dResolutionInput" class="prop-input prop-textarea" rows="1" placeholder="空">${esc(it.resolution)}</textarea>
                 </div>
               </div>` : ''}
 
             <div class="prop-foot">
-              <button type="button" id="dTogglePropsBtn" class="btn btn-ghost btn-xs prop-more-btn">
-                ${showAll ? '收起空属性' : `+ 更多属性${hiddenPropCount > 0 ? `（${hiddenPropCount}）` : ''}`}
+              <button type="button" id="dPropPrefsBtn" class="btn btn-ghost btn-xs prop-more-btn">
+                ${icon('plus', 'icon-sm')}<span>添加 / 隐藏属性</span>
               </button>
               <span class="helper-text mono">更新于 ${esc(it.updated_at)}</span>
             </div>
@@ -1476,13 +1898,9 @@
 
         <section class="drawer-section drawer-content-section">
           <div class="label-row">
-            <div style="display:flex;align-items:center;gap:8px;">
-              <h3 class="section-heading">描述与清单</h3>
-              <span id="mdSaveStatus" class="md-save-status">已保存</span>
-            </div>
+            <h3 class="section-heading">描述与清单</h3>
             <div style="display:flex;gap:4px;">
-              <button type="button" class="btn btn-ghost btn-xs" id="dCopyMdBtn">${icon('copy', 'icon-sm')}复制内容</button>
-              <button type="button" class="btn btn-ghost btn-xs" id="dCopyObsBtn">${icon('note', 'icon-sm')}导出 Markdown</button>
+              <button type="button" class="btn btn-ghost btn-xs" id="dCopyMdBtn">${icon('copy', 'icon-sm')}复制</button>
               <button type="button" class="btn btn-ghost btn-xs" id="dToggleMdBtn">${state.drawerEditMd ? '所见即所得' : '源码'}</button>
             </div>
           </div>
@@ -1538,9 +1956,156 @@
       await refreshAll();
     };
 
-    $('dTogglePropsBtn')?.addEventListener('click', () => {
-      state.drawerShowAllProps = !state.drawerShowAllProps;
+    $('dPropPrefsBtn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const defs = [
+        { key: 'priority', label: '优先级', icon: 'bolt', show: true },
+        { key: 'due', label: '提醒时间', icon: 'clock', show: true },
+        { key: 'waiting', label: '等待回复', icon: 'alert', show: true },
+        { key: 'refs', label: '相关链接', icon: 'link', show: true },
+        { key: 'tags', label: '标签', icon: 'edit', show: true },
+        { key: 'source', label: '来源', icon: 'box', show: true },
+        { key: 'person', label: '联系人', icon: 'user', show: true },
+        { key: 'parent', label: '所属项目', icon: 'corner', show: it.kind !== 'project' },
+        { key: 'repeat', label: '周期重复', icon: 'repeat', show: it.kind === 'quick' },
+        { key: 'resolution', label: '解决结论', icon: 'check', show: true },
+      ].filter((d) => d.show);
+
+      const renderPrefsHTML = () => `
+        <div class="pp-head">
+          <span class="pp-title">显示 / 隐藏属性</span>
+          <span class="pp-sub">关闭后为空时自动隐藏</span>
+        </div>
+        <div class="pp-list">
+          ${defs.map((d) => `
+            <button type="button" class="pp-item" data-pp-toggle="${d.key}">
+              <span class="pp-item-left">${icon(d.icon, 'icon-sm')}<span>${d.label}</span></span>
+              <span class="pp-switch${state.visibleProps[d.key] ? ' is-on' : ''}" aria-hidden="true"></span>
+            </button>`).join('')}
+        </div>`;
+
+      openPropPopover($('dPropPrefsBtn'), renderPrefsHTML(), (ev) => {
+        const btn = ev.target.closest('[data-pp-toggle]');
+        if (!btn) return;
+        const k = btn.dataset.ppToggle;
+        state.visibleProps[k] = !state.visibleProps[k];
+        localStorage.setItem('tally_visible_props', JSON.stringify(state.visibleProps));
+        renderDrawerContent();
+        const pop = $('propPopover');
+        if (pop && !pop.hidden) pop.innerHTML = renderPrefsHTML();
+      });
+    });
+
+    const autoGrowRes = () => {
+      const el = $('dResolutionInput');
+      if (!el) return;
+      el.style.height = 'auto';
+      el.style.height = `${Math.max(28, el.scrollHeight)}px`;
+    };
+    autoGrowRes();
+    $('dResolutionInput')?.addEventListener('input', autoGrowRes);
+
+    $('dStartAddTagBtn')?.addEventListener('click', () => {
+      state.addingTag = true;
       renderDrawerContent();
+      $('dTagInput')?.focus();
+    });
+
+    $('dAddTagForm')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const val = ($('dTagInput')?.value || '').trim();
+      state.addingTag = false;
+      if (!val) { renderDrawerContent(); return; }
+      const nextTags = [...new Set([...(it.tags || []), val])];
+      await saveMetaPatch({ tags: nextTags });
+    });
+
+    $('dTagInput')?.addEventListener('blur', () => {
+      if (state.addingTag && !($('dTagInput')?.value || '').trim()) {
+        state.addingTag = false;
+        renderDrawerContent();
+      }
+    });
+
+    $('drawerBody').querySelectorAll('[data-del-tag]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const idx = Number(btn.dataset.delTag);
+        const nextTags = (it.tags || []).filter((_, i) => i !== idx);
+        await saveMetaPatch({ tags: nextTags });
+      });
+    });
+
+    $('dPriorityTrigger')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const curP = Number(it.priority) || 0;
+      const html = `
+        <div class="pp-list">
+          ${PRIORITY_META.map((p) => `
+            <button type="button" class="pp-item${curP === p.val ? ' is-selected' : ''}" data-pp-val="${p.val}">
+              <span class="pp-item-left">${p.val > 0 ? `<span class="prio-badge ${p.cls}"><span class="prio-dot"></span>${p.label}</span>` : `<span>无优先级</span>`}</span>
+              ${curP === p.val ? icon('check', 'icon-sm') : ''}
+            </button>`).join('')}
+        </div>`;
+      openPropPopover($('dPriorityTrigger'), html, async (ev) => {
+        const btn = ev.target.closest('[data-pp-val]');
+        if (!btn) return;
+        const next = Number(btn.dataset.ppVal) || 0;
+        closePropPopover();
+        if (next === curP) return;
+        await saveMetaPatch({ priority: next });
+      });
+    });
+
+    $('dParentTrigger')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const projects = state.items.filter((x) => x.kind === 'project' && x.id !== it.id);
+      const html = `
+        <div class="pp-list">
+          <button type="button" class="pp-item${!it.parent_id ? ' is-selected' : ''}" data-pp-val="">
+            <span class="pp-item-left"><span>无关联项目</span></span>
+            ${!it.parent_id ? icon('check', 'icon-sm') : ''}
+          </button>
+          ${projects.map((p) => `
+            <button type="button" class="pp-item${p.id === it.parent_id ? ' is-selected' : ''}" data-pp-val="${esc(p.id)}">
+              <span class="pp-item-left"><span class="item-id mono">${esc(p.id)}</span><span class="pp-ellipsis">${esc(p.title)}</span></span>
+              ${p.id === it.parent_id ? icon('check', 'icon-sm') : ''}
+            </button>`).join('')}
+        </div>`;
+      openPropPopover($('dParentTrigger'), html, async (ev) => {
+        const btn = ev.target.closest('[data-pp-val]');
+        if (!btn) return;
+        const next = btn.dataset.ppVal;
+        closePropPopover();
+        if (next === (it.parent_id || '')) return;
+        await saveMetaPatch({ parent_id: next });
+      });
+    });
+
+    $('dRepeatTrigger')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const opts = [
+        { val: '', label: '不重复' },
+        { val: 'daily', label: '每天' },
+        { val: 'weekdays', label: '每个工作日' },
+        { val: 'weekly', label: '每周' },
+        { val: 'monthly', label: '每月' },
+      ];
+      const html = `
+        <div class="pp-list">
+          ${opts.map((o) => `
+            <button type="button" class="pp-item${(it.repeat || '') === o.val ? ' is-selected' : ''}" data-pp-val="${o.val}">
+              <span class="pp-item-left"><span>${o.label}</span></span>
+              ${(it.repeat || '') === o.val ? icon('check', 'icon-sm') : ''}
+            </button>`).join('')}
+        </div>`;
+      openPropPopover($('dRepeatTrigger'), html, async (ev) => {
+        const btn = ev.target.closest('[data-pp-val]');
+        if (!btn) return;
+        const next = btn.dataset.ppVal;
+        closePropPopover();
+        if (next === (it.repeat || '')) return;
+        await saveMetaPatch({ repeat: next });
+      });
     });
 
     $('dTitleInput')?.addEventListener('change', async (e) => {
@@ -1573,31 +2138,17 @@
       await saveMetaPatch({ resolution: next });
     });
 
-    $('dDueAtInput')?.addEventListener('change', async (e) => {
-      const due = localInputToDueAt(e.target.value);
-      if (due === (it.due_at || '')) return;
-      await saveMetaPatch({ due_at: due, due });
-    });
-
-    $('dParentSelect')?.addEventListener('change', async (e) => {
-      const next = e.target.value;
-      if (next === (it.parent_id || '')) return;
-      await saveMetaPatch({ parent_id: next });
-    });
-
-    $('dRepeatSelect')?.addEventListener('change', async (e) => {
-      const next = e.target.value;
-      if (next === (it.repeat || '')) return;
-      await saveMetaPatch({ repeat: next });
-    });
-
-    $('drawerBody').querySelectorAll('[data-d-due]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const p = btn.dataset.dDue;
-        const nextVal = p === 'clear' ? '' : presetDueAt(p);
-        const due = localInputToDueAt(nextVal);
-        await saveMetaPatch({ due_at: due, due }, p === 'clear' ? '已清除提醒时间' : '已更新提醒时间');
+    $('dDueTrigger')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openDatePopover($('dDueTrigger'), it.due_at || '', async (nextDue) => {
+        if (nextDue === (it.due_at || '')) return;
+        await saveMetaPatch({ due_at: nextDue, due: nextDue });
       });
+    });
+
+    $('dDueClearBtn')?.addEventListener('click', async () => {
+      closeDatePopover();
+      await saveMetaPatch({ due_at: '', due: '' });
     });
 
     $('dConfirmReviewBtn')?.addEventListener('click', async () => {
@@ -1748,8 +2299,10 @@
       renderDrawerContent();
     });
 
-    $('dCopyMdBtn')?.addEventListener('click', () => copyText(it.markdown || it.title, '已复制正文'));
-    $('dCopyObsBtn')?.addEventListener('click', () => copyText(buildObsidianMarkdown(it), '已复制为 Obsidian 复盘 Markdown'));
+    $('dCopyMdBtn')?.addEventListener('click', async () => {
+      await flushMdAutoSave();
+      copyText(state.activeItem?.markdown || it.title, '已复制正文');
+    });
 
     $('dAddSubtaskForm')?.addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -1825,13 +2378,135 @@
       showToast('已添加活动记录');
       await refreshAll();
     });
+
+    $('drawerBody').querySelectorAll('[data-edit-log]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.editingLogId = btn.dataset.editLog;
+        renderDrawerContent();
+        const ta = $('drawerBody').querySelector('.log-edit-textarea');
+        if (ta) {
+          ta.focus();
+          ta.setSelectionRange(ta.value.length, ta.value.length);
+        }
+      });
+    });
+
+    $('drawerBody').querySelectorAll('[data-cancel-log-edit]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.editingLogId = '';
+        renderDrawerContent();
+      });
+    });
+
+    $('drawerBody').querySelectorAll('[data-save-log-form]').forEach((form) => {
+      const submitLog = async () => {
+        const logId = form.dataset.saveLogForm;
+        const text = form.querySelector('.log-edit-textarea').value.trim();
+        if (!text) return;
+        await api(`/api/items/${encodeURIComponent(it.id)}/logs/${encodeURIComponent(logId)}`, {
+          method: 'PATCH',
+          body: { text },
+        });
+        state.editingLogId = '';
+        showToast('已更新活动记录');
+        await refreshAll();
+      };
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        await submitLog();
+      });
+      form.querySelector('.log-edit-textarea')?.addEventListener('keydown', (e) => {
+        if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+          e.preventDefault();
+          submitLog();
+        } else if (e.key === 'Escape') {
+          e.stopPropagation();
+          state.editingLogId = '';
+          renderDrawerContent();
+        }
+      });
+    });
+
+    $('drawerBody').querySelectorAll('[data-del-log]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const logId = btn.dataset.delLog;
+        await api(`/api/items/${encodeURIComponent(it.id)}/logs/${encodeURIComponent(logId)}`, { method: 'DELETE' });
+        showToast('已删除活动记录');
+        await refreshAll();
+      });
+    });
   }
 
   /* ---------- Quick Capture Sheet ---------- */
-  function openCaptureSheet(kind = 'quick', parentId = '') {
+  function syncCapDueDisplay() {
+    const val = $('capDueAt')?.value || '';
+    const disp = $('capDueDisplay');
+    if (!disp) return;
+    if (val) {
+      disp.textContent = formatFriendlyDue(val);
+      disp.classList.remove('is-empty');
+      disp.classList.add('mono');
+    } else {
+      disp.textContent = '选择日期与时间…';
+      disp.classList.add('is-empty');
+      disp.classList.remove('mono');
+    }
+  }
+
+  function persistColDrafts() {
+    try { localStorage.setItem('tally_col_drafts', JSON.stringify(state.colDrafts)); } catch { /* ignore */ }
+  }
+
+  function hasCaptureDraftContent(d) {
+    if (!d) return false;
+    return !!(
+      (d.title || '').trim() ||
+      (d.markdown || '').trim() ||
+      (d.source || '').trim() ||
+      (d.person || '').trim() ||
+      (d.waiting_on || '').trim() ||
+      (d.due_at || '').trim() ||
+      (d.tags || '').trim()
+    );
+  }
+
+  function saveCaptureDraft() {
+    if ($('captureSheet')?.hidden) return;
+    const d = {
+      kind: state.captureKind,
+      column_id: $('capColSelect').value,
+      col_touched: state.captureColTouched,
+      title: $('capTitle').value,
+      priority: $('capPriority')?.value || '0',
+      source: $('capSource').value,
+      parent_id: $('capParentSelect').value,
+      person: $('capPerson').value,
+      waiting_on: $('capWaiting').value,
+      due_at: $('capDueAt').value,
+      repeat: $('capRepeat').value,
+      markdown: $('capMarkdown').value,
+      tags: $('capTags').value,
+    };
+    if (hasCaptureDraftContent(d)) {
+      state.captureDraft = d;
+      try { localStorage.setItem('tally_capture_draft', JSON.stringify(d)); } catch { /* ignore */ }
+      if ($('clearCaptureDraftBtn')) $('clearCaptureDraftBtn').hidden = false;
+    } else {
+      state.captureDraft = null;
+      try { localStorage.removeItem('tally_capture_draft'); } catch { /* ignore */ }
+      if ($('clearCaptureDraftBtn')) $('clearCaptureDraftBtn').hidden = true;
+    }
+  }
+
+  function clearCaptureDraft() {
+    state.captureDraft = null;
+    state.captureColTouched = false;
+    try { localStorage.removeItem('tally_capture_draft'); } catch { /* ignore */ }
+    if ($('clearCaptureDraftBtn')) $('clearCaptureDraftBtn').hidden = true;
+  }
+
+  function openCaptureSheet(kind = '', parentId = '', opts = {}) {
     closeAllOverlays();
-    state.captureKind = kind;
-    $('captureForm').reset();
     $('capColSelect').innerHTML = state.columns.filter((c) => !c.is_archive).map((c) =>
       `<option value="${esc(c.id)}">${esc(c.name)}</option>`
     ).join('');
@@ -1839,13 +2514,46 @@
     $('capParentSelect').innerHTML = `<option value="">无关联项目</option>` + projects.map((p) =>
       `<option value="${esc(p.id)}" ${p.id === parentId ? 'selected' : ''}>${esc(p.id)} · ${esc(p.title)}</option>`
     ).join('');
-    applyCaptureKind(kind);
+
+    const useDraft = !opts.fresh && !parentId && !opts.columnId && !opts.title && hasCaptureDraftContent(state.captureDraft);
+    if (useDraft) {
+      const d = state.captureDraft;
+      state.captureColTouched = !!d.col_touched;
+      $('capTitle').value = d.title || '';
+      if ($('capPriority')) $('capPriority').value = d.priority || '0';
+      $('capSource').value = d.source || '';
+      $('capPerson').value = d.person || '';
+      $('capWaiting').value = d.waiting_on || '';
+      $('capDueAt').value = d.due_at || '';
+      $('capRepeat').value = d.repeat || '';
+      $('capMarkdown').value = d.markdown || '';
+      $('capTags').value = d.tags || '';
+      if (d.parent_id) $('capParentSelect').value = d.parent_id;
+      applyCaptureKind(d.kind || 'quick', { keepColumn: true });
+      if (d.column_id && state.columns.some((c) => c.id === d.column_id && !c.is_archive)) {
+        $('capColSelect').value = d.column_id;
+      }
+      if ($('clearCaptureDraftBtn')) $('clearCaptureDraftBtn').hidden = false;
+    } else {
+      $('captureForm').reset();
+      $('capDueAt').value = '';
+      if (parentId) $('capParentSelect').value = parentId;
+      if (opts.title) $('capTitle').value = opts.title;
+      const targetKind = kind || 'quick';
+      state.captureColTouched = !!opts.columnId;
+      applyCaptureKind(targetKind, { keepColumn: !!opts.columnId });
+      if (opts.columnId && state.columns.some((c) => c.id === opts.columnId && !c.is_archive)) {
+        $('capColSelect').value = opts.columnId;
+      }
+      if ($('clearCaptureDraftBtn')) $('clearCaptureDraftBtn').hidden = !hasCaptureDraftContent(state.captureDraft);
+    }
+    syncCapDueDisplay();
     $('captureSheet').hidden = false;
     syncBackdrop();
     setTimeout(() => $('capTitle').focus(), 40);
   }
 
-  function applyCaptureKind(kind) {
+  function applyCaptureKind(kind, opts = {}) {
     state.captureKind = kind;
     document.querySelectorAll('.kind-segment .segment-btn').forEach((b) => {
       b.classList.toggle('is-active', b.dataset.kind === kind);
@@ -1860,9 +2568,11 @@
         ? '问题描述与排查'
         : '项目描述与清单（用 - [ ] 添加子任务，⚡ 标记待讨论）';
 
-    const pref = kind === 'issue' ? 'issues' : kind === 'project' ? 'doing' : 'inbox';
-    const found = state.columns.find((c) => c.id === pref && !c.is_archive);
-    if (found) $('capColSelect').value = found.id;
+    if (!opts.keepColumn && !state.captureColTouched) {
+      const pref = kind === 'issue' ? 'issues' : kind === 'project' ? 'doing' : 'inbox';
+      const found = state.columns.find((c) => c.id === pref && !c.is_archive);
+      if (found) $('capColSelect').value = found.id;
+    }
   }
 
   /* ---------- Resolve Issue Sheet ---------- */
@@ -2378,12 +3088,12 @@
     $('newItemIconSlot').innerHTML = icon('plus', 'icon-sm');
     $('settingsBtn').innerHTML = icon('settings');
     $('logoutBtn').innerHTML = icon('logout');
-    $('addColIconSlot').innerHTML = icon('columns', 'icon-sm');
     $('viewBoardIconSlot').innerHTML = icon('columns', 'icon-sm');
     $('viewListIconSlot').innerHTML = icon('list', 'icon-sm');
     $('briefingIconSlot').innerHTML = icon('sun', 'icon-sm');
     $('mobileFab').innerHTML = icon('plus');
     syncDrawerExpandUI();
+    $('drawerExportBtn').innerHTML = icon('download');
     $('drawerDeleteBtn').innerHTML = icon('trash');
     $('closeDrawerBtn').innerHTML = icon('x');
     $('closeCaptureBtn').innerHTML = icon('x');
@@ -2392,25 +3102,88 @@
     $('closeColumnBtn').innerHTML = icon('x');
 
     $('themeBtn').addEventListener('click', toggleTheme);
-    $('newItemBtn').addEventListener('click', () => openCaptureSheet('quick'));
-    $('mobileFab').addEventListener('click', () => openCaptureSheet('quick'));
+    $('newItemBtn').addEventListener('click', () => openCaptureSheet());
+    $('mobileFab').addEventListener('click', () => openCaptureSheet());
     $('settingsBtn').addEventListener('click', () => openSettingsSheet('push'));
     $('logoutBtn').addEventListener('click', async () => {
       await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
       await checkAuth();
     });
 
-    $('addColBtn').addEventListener('click', () => {
+    const openCreateColumnModal = () => {
       closeAllOverlays();
       state.columnSheetMode = 'create';
       state.columnEditId = null;
-      $('columnHeading').textContent = '新增列';
+      $('columnHeading').textContent = '添加列表';
       $('colNameInput').value = '';
       $('colFutureInput').checked = false;
       $('colFutureInput').closest('label').hidden = false;
       $('columnSheet').hidden = false;
       syncBackdrop();
       setTimeout(() => $('colNameInput').focus(), 40);
+    };
+
+    $('addColBtn')?.addEventListener('click', openCreateColumnModal);
+    document.addEventListener('click', (e) => {
+      if (e.target.closest('[data-open-add-col]')) openCreateColumnModal();
+    });
+
+    $('overdueFilterBtn')?.addEventListener('click', () => {
+      state.filterOverdue = !state.filterOverdue;
+      renderHeader();
+      renderBoard();
+    });
+
+    $('tagFilterBtn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const allTags = [...new Set(state.items.flatMap((it) => it.tags || []).filter(Boolean))].sort();
+      const html = `
+        <div class="pp-list">
+          <button type="button" class="pp-item${!state.filterTag ? ' is-selected' : ''}" data-pp-tag="">
+            <span class="pp-item-left"><span>全部标签</span></span>
+            ${!state.filterTag ? icon('check', 'icon-sm') : ''}
+          </button>
+          ${allTags.length ? allTags.map((t) => `
+            <button type="button" class="pp-item${state.filterTag === t ? ' is-selected' : ''}" data-pp-tag="${esc(t)}">
+              <span class="pp-item-left"><span># ${esc(t)}</span></span>
+              ${state.filterTag === t ? icon('check', 'icon-sm') : ''}
+            </button>`).join('') : `<div class="helper-text" style="padding:6px 8px;">暂无标签，可在卡片属性中添加</div>`}
+        </div>`;
+      openPropPopover($('tagFilterBtn'), html, (ev) => {
+        const btn = ev.target.closest('[data-pp-tag]');
+        if (!btn) return;
+        state.filterTag = btn.dataset.ppTag;
+        closePropPopover();
+        renderHeader();
+        renderBoard();
+      });
+    });
+
+    $('sortBtn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const opts = [
+        { val: 'manual', label: '手动顺序（支持拖拽排序）' },
+        { val: 'priority', label: '按优先级（高 → 低）' },
+        { val: 'due', label: '按提醒时间（近 → 远）' },
+        { val: 'updated', label: '按最近更新' },
+      ];
+      const html = `
+        <div class="pp-list">
+          ${opts.map((o) => `
+            <button type="button" class="pp-item${state.sortBy === o.val ? ' is-selected' : ''}" data-pp-sort="${o.val}">
+              <span class="pp-item-left"><span>${o.label}</span></span>
+              ${state.sortBy === o.val ? icon('check', 'icon-sm') : ''}
+            </button>`).join('')}
+        </div>`;
+      openPropPopover($('sortBtn'), html, (ev) => {
+        const btn = ev.target.closest('[data-pp-sort]');
+        if (!btn) return;
+        state.sortBy = btn.dataset.ppSort;
+        localStorage.setItem('tally_sort_by', state.sortBy);
+        closePropPopover();
+        renderHeader();
+        renderBoard();
+      });
     });
 
     $('columnForm').addEventListener('submit', async (e) => {
@@ -2444,10 +3217,97 @@
     });
     document.addEventListener('click', (e) => {
       if (!e.target.closest('#mdContextMenu')) hideMdContextMenu();
+      if (!e.target.closest('#datePopover') && !e.target.closest('#dDueTrigger') && !e.target.closest('#capDueTrigger')) {
+        closeDatePopover();
+      }
+      if (!e.target.closest('#propPopover') && !e.target.closest('#dPropPrefsBtn') && !e.target.closest('#dPriorityTrigger') && !e.target.closest('#dParentTrigger') && !e.target.closest('#dRepeatTrigger') && !e.target.closest('#tagFilterBtn') && !e.target.closest('#sortBtn')) {
+        closePropPopover();
+      }
+    });
+
+    $('propPopover')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (propPopoverHandler) propPopoverHandler(e);
+    });
+
+    $('capDueTrigger')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openDatePopover($('capDueTrigger'), $('capDueAt').value || '', (nextDue) => {
+        $('capDueAt').value = nextDue;
+        syncCapDueDisplay();
+        saveCaptureDraft();
+      });
+    });
+
+    $('datePopover')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const presetBtn = e.target.closest('[data-dp-preset]');
+      if (presetBtn) {
+        const due = localInputToDueAt(presetDueAt(presetBtn.dataset.dpPreset));
+        const cb = datePickerState.onCommit;
+        closeDatePopover();
+        if (cb) cb(due);
+        return;
+      }
+      const navBtn = e.target.closest('[data-dp-nav]');
+      if (navBtn) {
+        const dir = navBtn.dataset.dpNav;
+        if (dir === 'prev') {
+          datePickerState.viewMonth--;
+          if (datePickerState.viewMonth < 0) { datePickerState.viewMonth = 11; datePickerState.viewYear--; }
+        } else if (dir === 'next') {
+          datePickerState.viewMonth++;
+          if (datePickerState.viewMonth > 11) { datePickerState.viewMonth = 0; datePickerState.viewYear++; }
+        } else if (dir === 'today') {
+          const now = new Date();
+          const pad = (n) => String(n).padStart(2, '0');
+          datePickerState.viewYear = now.getFullYear();
+          datePickerState.viewMonth = now.getMonth();
+          datePickerState.selDate = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+        }
+        renderDatePopover();
+        return;
+      }
+      const dayBtn = e.target.closest('[data-dp-date]');
+      if (dayBtn) {
+        datePickerState.selDate = dayBtn.dataset.dpDate;
+        renderDatePopover();
+        return;
+      }
+      const qtBtn = e.target.closest('[data-dp-time]');
+      if (qtBtn) {
+        const [hh, mm] = qtBtn.dataset.dpTime.split(':');
+        datePickerState.selHour = hh;
+        datePickerState.selMin = mm;
+        renderDatePopover();
+        return;
+      }
+      if (e.target.closest('[data-dp-clear]')) {
+        const cb = datePickerState.onCommit;
+        closeDatePopover();
+        if (cb) cb('');
+        return;
+      }
+      if (e.target.closest('[data-dp-apply]')) {
+        const pad = (n) => String(n).padStart(2, '0');
+        const hRaw = Number($('dpHourInput')?.value ?? datePickerState.selHour);
+        const mRaw = Number($('dpMinInput')?.value ?? datePickerState.selMin);
+        const hh = pad(Math.max(0, Math.min(23, Number.isFinite(hRaw) ? hRaw : 9)));
+        const mm = pad(Math.max(0, Math.min(59, Number.isFinite(mRaw) ? mRaw : 0)));
+        const due = datePickerState.selDate ? `${datePickerState.selDate} ${hh}:${mm}` : '';
+        const cb = datePickerState.onCommit;
+        closeDatePopover();
+        if (cb) cb(due);
+      }
     });
     window.addEventListener('beforeunload', flushMdKeepaliveOnUnload);
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'hidden') flushMdKeepaliveOnUnload();
+    });
+    $('drawerExportBtn')?.addEventListener('click', async () => {
+      if (!state.activeItem) return;
+      await flushMdAutoSave();
+      copyText(buildObsidianMarkdown(state.activeItem), '已复制完整卡片 Markdown');
     });
     $('drawerExpandBtn').addEventListener('click', () => {
       state.drawerExpanded = !state.drawerExpanded;
@@ -2524,14 +3384,29 @@
 
     // Quick Capture Form
     document.querySelectorAll('.kind-segment .segment-btn').forEach((btn) => {
-      btn.addEventListener('click', () => applyCaptureKind(btn.dataset.kind));
+      btn.addEventListener('click', () => {
+        applyCaptureKind(btn.dataset.kind);
+        saveCaptureDraft();
+      });
     });
-    document.querySelectorAll('[data-due-preset]').forEach((btn) => {
-      btn.addEventListener('click', () => { $('capDueAt').value = presetDueAt(btn.dataset.duePreset); });
+    $('capColSelect').addEventListener('change', () => {
+      state.captureColTouched = true;
+      saveCaptureDraft();
+    });
+    $('captureForm').addEventListener('input', saveCaptureDraft);
+    $('captureForm').addEventListener('change', saveCaptureDraft);
+    $('clearCaptureDraftBtn')?.addEventListener('click', () => {
+      clearCaptureDraft();
+      $('captureForm').reset();
+      $('capDueAt').value = '';
+      syncCapDueDisplay();
+      applyCaptureKind('quick');
+      $('capTitle').focus();
     });
     $('insertIssueTplBtn').addEventListener('click', () => {
       $('capMarkdown').value = '## 现象\n\n\n## 临时处理\n\n\n## 排查线索\n';
       $('capMarkdown').focus();
+      saveCaptureDraft();
     });
 
     $('captureForm').addEventListener('submit', async (e) => {
@@ -2542,6 +3417,7 @@
         kind: state.captureKind,
         column_id: $('capColSelect').value,
         title: $('capTitle').value.trim(),
+        priority: Number($('capPriority')?.value) || 0,
         source: state.captureKind === 'issue' ? $('capSource').value.trim() : '',
         parent_id: state.captureKind !== 'project' ? $('capParentSelect').value : '',
         person: $('capPerson').value.trim(),
@@ -2553,9 +3429,100 @@
         tags,
       };
       await api('/api/items', { method: 'POST', body });
+      clearCaptureDraft();
       closeAllOverlays();
-      showToast('已记入 Tally');
+      showToast('已创建卡片');
       await refreshAll();
+    });
+
+    // Per-column inline quick-add composer (preserves drafts & chosen kind)
+    $('activeColumnsGrid').addEventListener('input', (e) => {
+      const inp = e.target.closest('[data-col-draft-input]');
+      if (!inp) return;
+      const colId = inp.dataset.colDraftInput;
+      const cur = state.colDrafts[colId] || { open: true, title: '', kind: defaultKindForColumn(colId) };
+      cur.title = inp.value;
+      cur.open = true;
+      state.colDrafts[colId] = cur;
+      persistColDrafts();
+    });
+
+    $('activeColumnsGrid').addEventListener('keydown', (e) => {
+      const inp = e.target.closest('[data-col-draft-input]');
+      if (!inp) return;
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+        e.preventDefault();
+        inp.closest('form')?.requestSubmit();
+      } else if (e.key === 'Escape') {
+        const colId = inp.dataset.colDraftInput;
+        if (state.colDrafts[colId]) {
+          state.colDrafts[colId].open = false;
+          persistColDrafts();
+          renderBoard();
+        }
+      }
+    });
+
+    $('activeColumnsGrid').addEventListener('submit', async (e) => {
+      const form = e.target.closest('[data-col-quick-form]');
+      if (!form) return;
+      e.preventDefault();
+      const colId = form.dataset.colQuickForm;
+      const draft = state.colDrafts[colId] || {};
+      const title = (form.querySelector('[data-col-draft-input]')?.value || '').trim();
+      if (!title) return;
+      const kind = draft.kind || defaultKindForColumn(colId);
+      await api('/api/items', { method: 'POST', body: { kind, column_id: colId, title } });
+      delete state.colDrafts[colId];
+      persistColDrafts();
+      showToast('已创建卡片');
+      await refreshAll();
+    });
+
+    $('activeColumnsGrid').addEventListener('click', (e) => {
+      const openBtn = e.target.closest('[data-col-quick-open]');
+      if (openBtn) {
+        const colId = openBtn.dataset.colQuickOpen;
+        const cur = state.colDrafts[colId] || { title: '', kind: defaultKindForColumn(colId) };
+        cur.open = true;
+        state.colDrafts[colId] = cur;
+        persistColDrafts();
+        renderBoard();
+        const ta = $('activeColumnsGrid').querySelector(`[data-col-draft-input="${CSS.escape(colId)}"]`);
+        if (ta) { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }
+        return;
+      }
+      const kindBtn = e.target.closest('[data-col-draft-kind]');
+      if (kindBtn) {
+        const colId = kindBtn.dataset.colId;
+        const cur = state.colDrafts[colId] || { open: true, title: '' };
+        cur.kind = kindBtn.dataset.colDraftKind;
+        cur.open = true;
+        state.colDrafts[colId] = cur;
+        persistColDrafts();
+        renderBoard();
+        $('activeColumnsGrid').querySelector(`[data-col-draft-input="${CSS.escape(colId)}"]`)?.focus();
+        return;
+      }
+      const expandBtn = e.target.closest('[data-col-draft-expand]');
+      if (expandBtn) {
+        const colId = expandBtn.dataset.colDraftExpand;
+        const cur = state.colDrafts[colId] || { title: '', kind: defaultKindForColumn(colId) };
+        const title = (cur.title || '').trim();
+        const kind = cur.kind || defaultKindForColumn(colId);
+        delete state.colDrafts[colId];
+        persistColDrafts();
+        renderBoard();
+        openCaptureSheet(kind, '', { fresh: true, columnId: colId, title });
+        return;
+      }
+      const discardBtn = e.target.closest('[data-col-draft-discard]');
+      if (discardBtn) {
+        const colId = discardBtn.dataset.colDraftDiscard;
+        delete state.colDrafts[colId];
+        persistColDrafts();
+        renderBoard();
+      }
     });
 
     // Resolve Form
@@ -2757,7 +3724,13 @@
       await refreshAll();
     });
 
-    // Desktop Drag & Drop between columns
+    // Desktop Drag & Drop: cross-column move + within-column vertical reorder
+    const clearDropIndicators = () => {
+      document.querySelectorAll('.drop-before, .drop-after').forEach((el) => {
+        el.classList.remove('drop-before', 'drop-after');
+      });
+    };
+
     document.addEventListener('dragstart', (e) => {
       const card = e.target.closest('.card[data-item-id], .list-row[data-item-id]');
       if (!card) return;
@@ -2770,33 +3743,71 @@
       state.dragItemId = null;
       document.querySelectorAll('.is-dragging').forEach((el) => el.classList.remove('is-dragging'));
       document.querySelectorAll('.drag-over').forEach((el) => el.classList.remove('drag-over'));
+      clearDropIndicators();
     });
     document.addEventListener('dragover', (e) => {
       const col = e.target.closest('[data-drop-col]');
       if (!col || !state.dragItemId) return;
       e.preventDefault();
       col.classList.add('drag-over');
+      clearDropIndicators();
+      const targetCard = e.target.closest('.card[data-item-id], .list-row[data-item-id]');
+      if (targetCard && targetCard.dataset.itemId !== state.dragItemId) {
+        const rect = targetCard.getBoundingClientRect();
+        const isBefore = e.clientY < rect.top + rect.height / 2;
+        targetCard.classList.add(isBefore ? 'drop-before' : 'drop-after');
+      }
     });
     document.addEventListener('dragleave', (e) => {
       const col = e.target.closest('[data-drop-col]');
-      if (col && !col.contains(e.relatedTarget)) col.classList.remove('drag-over');
+      if (col && !col.contains(e.relatedTarget)) {
+        col.classList.remove('drag-over');
+        clearDropIndicators();
+      }
     });
     document.addEventListener('drop', async (e) => {
       const col = e.target.closest('[data-drop-col]');
       if (!col || !state.dragItemId) return;
       e.preventDefault();
       col.classList.remove('drag-over');
+      const targetCard = e.target.closest('.card[data-item-id], .list-row[data-item-id]');
+      const isBefore = targetCard ? targetCard.classList.contains('drop-before') : false;
+      clearDropIndicators();
+
       const itemId = state.dragItemId;
       const targetColId = col.dataset.dropCol;
       state.dragItemId = null;
       const it = state.items.find((x) => x.id === itemId);
-      if (!it || it.column_id === targetColId) return;
+      if (!it) return;
+
       const targetCol = state.columns.find((c) => c.id === targetColId);
-      if (targetCol?.is_archive && it.kind === 'issue' && !it.resolution) {
+      if (it.column_id !== targetColId && targetCol?.is_archive && it.kind === 'issue' && !it.resolution) {
         openResolveSheet(itemId);
         return;
       }
-      await api(`/api/items/${encodeURIComponent(itemId)}`, { method: 'PATCH', body: { column_id: targetColId } });
+
+      // Build new ordered list of IDs in target column
+      const colItems = sortColumnItems(state.items.filter((x) => x.column_id === targetColId && x.id !== itemId));
+      const ids = colItems.map((x) => x.id);
+      if (targetCard && targetCard.dataset.itemId !== itemId) {
+        const refIdx = ids.indexOf(targetCard.dataset.itemId);
+        if (refIdx >= 0) {
+          ids.splice(isBefore ? refIdx : refIdx + 1, 0, itemId);
+        } else {
+          ids.push(itemId);
+        }
+      } else {
+        ids.push(itemId);
+      }
+
+      if (it.column_id !== targetColId && targetCol?.is_archive) {
+        await api(`/api/items/${encodeURIComponent(itemId)}`, { method: 'PATCH', body: { column_id: targetColId } });
+      }
+      await api('/api/items/reorder', { method: 'POST', body: { column_id: targetColId, item_ids: ids } });
+      if (state.sortBy !== 'manual') {
+        state.sortBy = 'manual';
+        localStorage.setItem('tally_sort_by', 'manual');
+      }
       await refreshAll();
     });
 

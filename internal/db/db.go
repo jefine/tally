@@ -44,6 +44,8 @@ CREATE TABLE IF NOT EXISTS items (
 	waiting_on TEXT NOT NULL DEFAULT '',
 	refs_json TEXT NOT NULL DEFAULT '[]',
 	tags_json TEXT NOT NULL DEFAULT '[]',
+	priority INTEGER NOT NULL DEFAULT 0,
+	position REAL NOT NULL DEFAULT 0,
 	created_by TEXT NOT NULL DEFAULT 'human',
 	needs_review INTEGER NOT NULL DEFAULT 0,
 	created_at TEXT NOT NULL,
@@ -112,11 +114,48 @@ func Open(path string, loc *time.Location) (*sql.DB, error) {
 		return nil, fmt.Errorf("init schema: %w", err)
 	}
 
+	if err := migrateSchema(conn); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("migrate schema: %w", err)
+	}
+
 	if err := seedDefaults(conn, time.Now().In(loc)); err != nil {
 		_ = conn.Close()
 		return nil, fmt.Errorf("seed defaults: %w", err)
 	}
 	return conn, nil
+}
+
+func migrateSchema(conn *sql.DB) error {
+	rows, err := conn.Query("PRAGMA table_info(items)")
+	if err != nil {
+		return err
+	}
+	cols := map[string]bool{}
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		cols[name] = true
+	}
+	_ = rows.Close()
+
+	if !cols["priority"] {
+		if _, err := conn.Exec("ALTER TABLE items ADD COLUMN priority INTEGER NOT NULL DEFAULT 0"); err != nil {
+			return err
+		}
+	}
+	if !cols["position"] {
+		if _, err := conn.Exec("ALTER TABLE items ADD COLUMN position REAL NOT NULL DEFAULT 0"); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func seedDefaults(conn *sql.DB, now time.Time) error {

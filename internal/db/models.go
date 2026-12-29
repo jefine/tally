@@ -76,6 +76,8 @@ type Item struct {
 	WaitingOn   string     `json:"waiting_on"`
 	Refs        []Ref      `json:"refs"`
 	Tags        []string   `json:"tags"`
+	Priority    int        `json:"priority"`
+	Position    float64    `json:"position"`
 	CreatedBy   Actor      `json:"created_by"`
 	NeedsReview bool       `json:"needs_review"`
 	CreatedAt   string     `json:"created_at"`

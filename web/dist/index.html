@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#FFFFFF" />
   <link rel="icon" type="image/svg+xml" href="/icon.svg" />
   <link rel="manifest" href="/manifest.json" />
-  <title>Tally — 个人工作看板</title>
+  <title>Tally</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
@@ -53,7 +53,7 @@
         <div class="topbar-actions">
           <div class="search-wrap" role="search">
             <span class="search-icon" id="searchIconSlot" aria-hidden="true"></span>
-            <input id="globalSearchInput" type="search" class="search-input" placeholder="搜索卡片、来源、解决结论…" aria-label="全局搜索（含已归档）" autocomplete="off" />
+            <input id="globalSearchInput" type="search" class="search-input" placeholder="搜索" aria-label="全局搜索（含已归档）" autocomplete="off" />
             <kbd class="search-kbd mono" aria-hidden="true">/</kbd>
           </div>
 
@@ -81,6 +81,9 @@
         </nav>
 
         <div class="filterbar-right">
+          <button id="overdueFilterBtn" type="button" class="btn btn-ghost btn-sm filter-ctrl-btn">仅逾期</button>
+          <button id="tagFilterBtn" type="button" class="btn btn-ghost btn-sm filter-ctrl-btn">标签</button>
+          <button id="sortBtn" type="button" class="btn btn-ghost btn-sm filter-ctrl-btn">排序</button>
           <div class="view-switch" role="tablist" aria-label="视图切换">
             <button type="button" class="view-btn is-active" role="tab" data-view="board" aria-selected="true">
               <span id="viewBoardIconSlot" class="btn-icon" aria-hidden="true"></span>
@@ -93,10 +96,6 @@
           </div>
           <button id="updateBadgeBtn" type="button" class="badge badge-teal update-pill" hidden></button>
           <span id="stagedBanner" class="staged-badge" hidden></span>
-          <button id="addColBtn" type="button" class="btn btn-ghost btn-sm">
-            <span id="addColIconSlot" class="btn-icon" aria-hidden="true"></span>
-            <span>添加列表</span>
-          </button>
         </div>
       </div>
       <!-- Live Search Results View (replaces board while searching so archived resolutions stand out) -->
@@ -156,6 +155,8 @@
         </select>
       </div>
       <div class="drawer-head-right">
+        <div id="drawerPrimaryActions" class="drawer-primary-actions"></div>
+        <button id="drawerExportBtn" type="button" class="btn btn-ghost icon-btn" title="导出整张卡片为 Markdown" aria-label="导出整张卡片为 Markdown"></button>
         <button id="drawerExpandBtn" type="button" class="btn btn-ghost icon-btn" title="切换大页面视图" aria-label="切换大页面视图"></button>
         <button id="drawerDeleteBtn" type="button" class="btn btn-ghost icon-btn btn-danger-ghost" title="删除卡片" aria-label="删除卡片"></button>
         <button id="closeDrawerBtn" type="button" class="btn btn-ghost icon-btn" title="关闭" aria-label="关闭"></button>
@@ -193,6 +194,16 @@
           <label for="capColSelect" class="field-label">添加到列表</label>
           <select id="capColSelect" class="select"></select>
         </div>
+        <div class="field-group">
+          <label for="capPriority" class="field-label">优先级</label>
+          <select id="capPriority" class="select">
+            <option value="0">无优先级</option>
+            <option value="1">低</option>
+            <option value="2">中</option>
+            <option value="3">高</option>
+            <option value="4">紧急</option>
+          </select>
+        </div>
         <div id="capParentGroup" class="field-group">
           <label for="capParentSelect" class="field-label">所属项目</label>
           <select id="capParentSelect" class="select"></select>
@@ -211,18 +222,12 @@
       </div>
 
       <div class="field-group">
-        <div class="label-row">
-          <label for="capDueAt" class="field-label">提醒时间</label>
-          <div class="quick-time-row">
-            <button type="button" class="mini-chip" data-due-preset="1h">1小时后</button>
-            <button type="button" class="mini-chip" data-due-preset="tmr9">明天 09:00</button>
-            <button type="button" class="mini-chip" data-due-preset="tmr15">明天 15:00</button>
-            <button type="button" class="mini-chip" data-due-preset="3d">3天后</button>
-            <button type="button" class="mini-chip" data-due-preset="10d">10天后</button>
-          </div>
-        </div>
+        <label for="capDueTrigger" class="field-label">提醒时间</label>
         <div class="field-row">
-          <input id="capDueAt" type="datetime-local" class="input input-mono" />
+          <input id="capDueAt" type="hidden" />
+          <button id="capDueTrigger" type="button" class="input due-trigger-btn">
+            <span id="capDueDisplay" class="due-trigger-text is-empty">选择日期与时间…</span>
+          </button>
           <select id="capRepeat" class="select" aria-label="重复周期">
             <option value="">不重复</option>
             <option value="daily">每天</option>
@@ -247,7 +252,8 @@
       </div>
 
       <div class="sheet-foot">
-        <button type="button" id="cancelCaptureBtn" class="btn btn-secondary">取消</button>
+        <button type="button" id="clearCaptureDraftBtn" class="btn btn-ghost btn-sm" style="margin-right:auto;" hidden>清空草稿</button>
+        <button type="button" id="cancelCaptureBtn" class="btn btn-secondary">收起</button>
         <button type="submit" class="btn btn-primary">创建卡片</button>
       </div>
     </form>
@@ -330,6 +336,12 @@
       <button type="button" class="md-ctx-item" role="menuitem" data-md-fmt="quote"><span class="md-ctx-k">“</span><span>引用块</span></button>
     </div>
   </div>
+
+  <!-- Custom Notion-style Date & Reminder Popover -->
+  <div id="datePopover" class="date-popover" role="dialog" aria-label="选择提醒时间" hidden></div>
+
+  <!-- Shared Notion-style Property / Select Popover -->
+  <div id="propPopover" class="prop-popover" role="menu" hidden></div>
 
   <!-- Undo / Feedback Toast -->
   <div id="toast" class="toast" role="status" aria-live="polite" hidden>

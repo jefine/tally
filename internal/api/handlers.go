@@ -79,11 +79,14 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	// Items
 	mux.HandleFunc("GET /api/items", s.handleListItems)
 	mux.HandleFunc("POST /api/items", s.handleCreateItem)
+	mux.HandleFunc("POST /api/items/reorder", s.handleReorderItems)
 	mux.HandleFunc("GET /api/items/{id}", s.handleGetItem)
 	mux.HandleFunc("PATCH /api/items/{id}", s.handlePatchItem)
 	mux.HandleFunc("POST /api/items/{id}/complete", s.handleCompleteItem)
 	mux.HandleFunc("DELETE /api/items/{id}", s.handleDeleteItem)
 	mux.HandleFunc("POST /api/items/{id}/logs", s.handleAppendLog)
+	mux.HandleFunc("PATCH /api/items/{id}/logs/{logId}", s.handleUpdateLog)
+	mux.HandleFunc("DELETE /api/items/{id}/logs/{logId}", s.handleDeleteLog)
 	mux.HandleFunc("POST /api/items/{id}/refs", s.handleAppendRef)
 	mux.HandleFunc("PATCH /api/items/{id}/refs/{index}", s.handleUpdateRef)
 	mux.HandleFunc("DELETE /api/items/{id}/refs/{index}", s.handleDeleteRef)
@@ -477,6 +480,7 @@ func (s *Server) handleCreateItem(w http.ResponseWriter, r *http.Request) {
 		WaitingOn   string   `json:"waiting_on"`
 		Refs        []db.Ref `json:"refs"`
 		Tags        []string `json:"tags"`
+		Priority    int      `json:"priority"`
 		NeedsReview *bool    `json:"needs_review"`
 		Evidence    string   `json:"evidence"`
 	}
@@ -499,6 +503,7 @@ func (s *Server) handleCreateItem(w http.ResponseWriter, r *http.Request) {
 		WaitingOn:   body.WaitingOn,
 		Refs:        body.Refs,
 		Tags:        body.Tags,
+		Priority:    body.Priority,
 		NeedsReview: body.NeedsReview,
 		Evidence:    body.Evidence,
 		CreatedBy:   actor,
@@ -529,6 +534,7 @@ type createItemInput struct {
 	WaitingOn   string
 	Refs        []db.Ref
 	Tags        []string
+	Priority    int
 	NeedsReview *bool
 	Evidence    string
 	CreatedBy   db.Actor
@@ -618,18 +624,28 @@ func (s *Server) createItemInternal(actor db.Actor, in createItemInput) (db.Item
 		createdBy = actor
 	}
 
+	priority := in.Priority
+	if priority < 0 {
+		priority = 0
+	} else if priority > 4 {
+		priority = 4
+	}
+	var maxPos float64
+	_ = s.DB.QueryRow("SELECT COALESCE(MAX(position), 0) FROM items WHERE column_id = ?", colID).Scan(&maxPos)
+	pos := maxPos + 1000
+
 	if _, err := s.DB.Exec(
 		`INSERT INTO items (
 			id, column_id, kind, parent_id, title, markdown, source, resolution,
 			due, due_at, reminded_at, repeat, person, waiting_on, refs_json, tags_json,
-			created_by, needs_review, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			priority, position, created_by, needs_review, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		id, colID, string(in.Kind), parentID,
 		truncate(title, 200), truncate(in.Markdown, 20000), truncate(strings.TrimSpace(in.Source), 100), truncate(strings.TrimSpace(in.Resolution), 2000),
 		truncate(dueText, 60), dueAt, in.Repeat,
 		truncate(strings.TrimSpace(in.Person), 60), truncate(strings.TrimSpace(in.WaitingOn), 80),
 		string(refsJSON), string(tagsJSON),
-		string(createdBy), db.BoolToInt(needsReview), ts, ts,
+		priority, pos, string(createdBy), db.BoolToInt(needsReview), ts, ts,
 	); err != nil {
 		return db.Item{}, err
 	}
@@ -784,6 +800,20 @@ func (s *Server) handlePatchItem(w http.ResponseWriter, r *http.Request) {
 		args = append(args, v)
 	}
 
+	if v, ok := body["priority"].(float64); ok {
+		p := int(v)
+		if p < 0 {
+			p = 0
+		} else if p > 4 {
+			p = 4
+		}
+		sets = append(sets, "priority = ?")
+		args = append(args, p)
+	}
+	if v, ok := body["position"].(float64); ok {
+		sets = append(sets, "position = ?")
+		args = append(args, v)
+	}
 	if _, hasKind := body["kind"]; hasKind {
 		sets = append(sets, "kind = ?")
 		args = append(args, string(newKind))
@@ -1022,6 +1052,62 @@ func (s *Server) handleAppendLog(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, map[string]any{"ok": true, "id": logID, "actor": logActor, "created_at": ts})
 }
 
+func (s *Server) handleUpdateLog(w http.ResponseWriter, r *http.Request) {
+	if ActorFromContext(r.Context()) == db.ActorAI {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "AI tokens cannot edit logs"})
+		return
+	}
+	itemID := r.PathValue("id")
+	logID := r.PathValue("logId")
+	var body struct {
+		Text string `json:"text"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	text := strings.TrimSpace(body.Text)
+	if text == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "log text is required"})
+		return
+	}
+	res, err := s.DB.Exec("UPDATE logs SET text = ? WHERE id = ? AND item_id = ?", truncate(text, 1500), logID, itemID)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "log not found"})
+		return
+	}
+	ts := clock.FormatTime(s.now())
+	_, _ = s.DB.Exec("UPDATE items SET updated_at = ? WHERE id = ?", ts, itemID)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": logID, "text": truncate(text, 1500)})
+}
+
+func (s *Server) handleDeleteLog(w http.ResponseWriter, r *http.Request) {
+	if ActorFromContext(r.Context()) == db.ActorAI {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "AI tokens cannot delete logs"})
+		return
+	}
+	itemID := r.PathValue("id")
+	logID := r.PathValue("logId")
+	res, err := s.DB.Exec("DELETE FROM logs WHERE id = ? AND item_id = ?", logID, itemID)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "log not found"})
+		return
+	}
+	ts := clock.FormatTime(s.now())
+	_, _ = s.DB.Exec("UPDATE items SET updated_at = ? WHERE id = ?", ts, itemID)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": logID})
+}
+
 func (s *Server) handleAppendRef(w http.ResponseWriter, r *http.Request) {
 	itemID := r.PathValue("id")
 	var refsRaw string
@@ -1153,6 +1239,49 @@ func (s *Server) listColumns() ([]db.Column, error) {
 	return cols, nil
 }
 
+func (s *Server) handleReorderItems(w http.ResponseWriter, r *http.Request) {
+	if ActorFromContext(r.Context()) == db.ActorAI {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "AI tokens cannot reorder items"})
+		return
+	}
+	var body struct {
+		ColumnID string   `json:"column_id"`
+		ItemIDs  []string `json:"item_ids"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	colID := strings.TrimSpace(body.ColumnID)
+	if colID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "column_id is required"})
+		return
+	}
+	var isArchive int
+	if err := s.DB.QueryRow("SELECT is_archive FROM columns WHERE id = ?", colID).Scan(&isArchive); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid column_id"})
+		return
+	}
+	tx, err := s.DB.Begin()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	defer func() { _ = tx.Rollback() }()
+	for i, itemID := range body.ItemIDs {
+		pos := float64((i + 1) * 1000)
+		if _, err := tx.Exec("UPDATE items SET column_id = ?, position = ? WHERE id = ?", colID, pos, itemID); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
 func (s *Server) listItems() ([]db.Item, error) {
 	logRows, err := s.DB.Query("SELECT id, item_id, actor, text, evidence, created_at FROM logs ORDER BY created_at DESC, rowid DESC")
 	if err != nil {
@@ -1172,8 +1301,8 @@ func (s *Server) listItems() ([]db.Item, error) {
 	rows, err := s.DB.Query(`
 		SELECT id, column_id, kind, parent_id, title, markdown, source, resolution,
 		       due, due_at, reminded_at, repeat, person, waiting_on, refs_json, tags_json,
-		       created_by, needs_review, created_at, updated_at
-		FROM items ORDER BY updated_at DESC, id DESC`)
+		       priority, position, created_by, needs_review, created_at, updated_at
+		FROM items ORDER BY position ASC, updated_at DESC, id DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -1188,7 +1317,7 @@ func (s *Server) listItems() ([]db.Item, error) {
 			&it.ID, &it.ColumnID, &it.Kind, &it.ParentID, &it.Title, &it.Markdown,
 			&it.Source, &it.Resolution, &it.Due, &it.DueAt, &it.RemindedAt, &it.Repeat,
 			&it.Person, &it.WaitingOn, &refsRaw, &tagsRaw,
-			&it.CreatedBy, &nr, &it.CreatedAt, &it.UpdatedAt,
+			&it.Priority, &it.Position, &it.CreatedBy, &nr, &it.CreatedAt, &it.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
