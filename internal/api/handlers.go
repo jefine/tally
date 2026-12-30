@@ -27,16 +27,17 @@ var (
 )
 
 type Server struct {
-	DB          *sql.DB
-	Loc         *time.Location
-	Dispatcher  *notify.Dispatcher
-	Updater     *update.Checker
-	OnRestart   func()
-	AuthCfg     AuthConfig
-	BackupDir   string
-	BackupKeep  int
-	RateLimiter *auth.RateLimiter
-	NowFunc     func() time.Time
+	DB            *sql.DB
+	Loc           *time.Location
+	Dispatcher    *notify.Dispatcher
+	Updater       *update.Checker
+	OnRestart     func()
+	AuthCfg       AuthConfig
+	BackupDir     string
+	BackupKeep    int
+	RateLimiter   *auth.RateLimiter
+	NowFunc       func() time.Time
+	LLMHTTPClient *http.Client
 }
 
 func (s *Server) loc() *time.Location {
@@ -97,6 +98,10 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/inbox/stage/clear", s.handleInboxClear)
 	mux.HandleFunc("DELETE /api/inbox/stage", s.handleInboxClear)
 	mux.HandleFunc("POST /api/inbox/commit", s.handleInboxCommit)
+
+	// AI Smart Paste & OpenAI-Compatible Endpoint Test
+	mux.HandleFunc("POST /api/ai/parse-chat", s.handleAIParseChat)
+	mux.HandleFunc("POST /api/ai/test", s.handleAITest)
 
 	// Settings, Notify, Backups, Exports, OTA Update
 	mux.HandleFunc("GET /api/settings", s.handleGetSettings)

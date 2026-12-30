@@ -339,6 +339,24 @@ func LoadAppSettings(conn *sql.DB) (AppSettings, error) {
 			cfg.GenericWebhook.Enabled = true
 		}
 	}
+	if cfg.LLM.BaseURL == "" {
+		cfg.LLM.BaseURL = "https://api.openai.com/v1"
+	}
+	if envURL := strings.TrimSpace(os.Getenv("TALLY_LLM_BASE_URL")); envURL != "" && (!ok || cfg.LLM.BaseURL == "https://api.openai.com/v1") {
+		cfg.LLM.BaseURL = envURL
+	}
+	if cfg.LLM.APIKey == "" {
+		cfg.LLM.APIKey = strings.TrimSpace(os.Getenv("TALLY_LLM_API_KEY"))
+	}
+	if cfg.LLM.Model == "" {
+		cfg.LLM.Model = strings.TrimSpace(os.Getenv("TALLY_LLM_MODEL"))
+	}
+	if cfg.LLM.CustomPrompt == "" {
+		cfg.LLM.CustomPrompt = strings.TrimSpace(os.Getenv("TALLY_LLM_CUSTOM_PROMPT"))
+	}
+	if !ok && cfg.LLM.APIKey != "" && cfg.LLM.Model != "" {
+		cfg.LLM.Enabled = true
+	}
 
 	return cfg, nil
 }
@@ -347,6 +365,9 @@ func LoadAppSettings(conn *sql.DB) (AppSettings, error) {
 func SaveAppSettings(conn *sql.DB, cfg AppSettings) error {
 	if cfg.Telegram.APIBase == "" {
 		cfg.Telegram.APIBase = "https://api.telegram.org"
+	}
+	if cfg.LLM.BaseURL == "" {
+		cfg.LLM.BaseURL = "https://api.openai.com/v1"
 	}
 	if cfg.BriefingTime == "" {
 		cfg.BriefingTime = "08:45"

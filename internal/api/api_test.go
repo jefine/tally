@@ -342,3 +342,84 @@ func Test2FAAndRateLimitedLoginFlow(t *testing.T) {
 		t.Fatalf("expected 429 rate-limit lockout after 5 wrong codes, got %d: %s", locked.Code, locked.Body.String())
 	}
 }
+
+func TestAIParseChatRulesAndOpenAICompatible(t *testing.T) {
+	srv, h, agentTok := setupTestAPI(t, time.Date(2026, 6, 15, 10, 0, 0, 0, clock.LoadLocation("Asia/Shanghai")))
+
+	// 1. AI token must be blocked from /api/ai/*
+	aiHdr := map[string]string{"Authorization": "Bearer " + agentTok}
+	if rec := doJSON(t, h, "POST", "/api/ai/parse-chat", map[string]any{"text": "测试"}, aiHdr); rec.Code != 403 {
+		t.Fatalf("expected 403 for AI token on /api/ai/parse-chat, got %d", rec.Code)
+	}
+
+	// 2. Local deterministic rules (no LLM configured)
+	chatSample := "李工 2026-06-15 09:40\n华东A厂3号产线紧急报错停线，麻烦明天 15:00 前确认日志\nhttps://github.com/jefine/tally/issues/12\n收到"
+	rec := doJSON(t, h, "POST", "/api/ai/parse-chat", map[string]any{"text": chatSample}, nil)
+	if rec.Code != 200 {
+		t.Fatalf("rules parse: %d %s", rec.Code, rec.Body.String())
+	}
+	var res parsedChatResult
+	_ = json.Unmarshal(rec.Body.Bytes(), &res)
+	if res.UsedLLM || res.Kind != db.KindIssue || res.Priority != 4 {
+		t.Fatalf("unexpected rules parse result: %+v", res)
+	}
+	if res.Source == "" || res.DueAt != "2026-06-16 15:00" || len(res.Refs) != 1 {
+		t.Fatalf("expected source, due_at=2026-06-16 15:00, and 1 ref; got %+v", res)
+	}
+
+	// 3. Mock OpenAI-compatible server
+	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer sk-test-key" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		content := "```json\n{\"action\":\"create\",\"kind\":\"issue\",\"column_id\":\"issues\",\"title\":\"华东A厂3号产线紧急停线排查\",\"source\":\"华东A厂\",\"priority\":4,\"due_at\":\"2026-06-16 15:00\",\"markdown\":\"- [ ] 核查现场日志\",\"tags\":[\"现场\",\"停线\"]}\n```"
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{
+				{"message": map[string]any{"content": content}},
+			},
+		})
+	}))
+	defer mockLLM.Close()
+	srv.LLMHTTPClient = mockLLM.Client()
+
+	// Save LLM settings
+	cfg, _ := db.LoadAppSettings(srv.DB)
+	cfg.LLM = db.LLMConfig{
+		Enabled: true,
+		BaseURL: mockLLM.URL + "/v1",
+		APIKey:  "sk-test-key",
+		Model:   "deepseek-chat",
+	}
+	if rec := doJSON(t, h, "PUT", "/api/settings", cfg, nil); rec.Code != 200 {
+		t.Fatalf("save llm settings: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Test connectivity endpoint
+	rec = doJSON(t, h, "POST", "/api/ai/test", nil, nil)
+	if rec.Code != 200 {
+		t.Fatalf("ai test: %d %s", rec.Code, rec.Body.String())
+	}
+	var testOut map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &testOut)
+	if testOut["ok"] != true {
+		t.Fatalf("expected ai test ok=true, got %+v", testOut)
+	}
+
+	// Parse with LLM (and verify URL from raw text is preserved via merge)
+	rec = doJSON(t, h, "POST", "/api/ai/parse-chat", map[string]any{"text": chatSample}, nil)
+	if rec.Code != 200 {
+		t.Fatalf("llm parse: %d %s", rec.Code, rec.Body.String())
+	}
+	var llmRes parsedChatResult
+	_ = json.Unmarshal(rec.Body.Bytes(), &llmRes)
+	if !llmRes.UsedLLM || llmRes.Title != "华东A厂3号产线紧急停线排查" || len(llmRes.Refs) != 1 {
+		t.Fatalf("unexpected llm parse result: %+v", llmRes)
+	}
+}
+

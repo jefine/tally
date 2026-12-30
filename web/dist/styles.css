@@ -3016,6 +3016,41 @@ html.dark .view-btn.is-active {
   overflow-x: auto;
 }
 
+.sp-head-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.sp-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.llm-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pwa-share-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+}
+
+.pwa-share-url {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .tab-btn {
   border: none;
   border-bottom: 2px solid transparent;
@@ -3210,6 +3245,12 @@ html:not(.dark) .toast-undo {
   }
   #newItemBtn {
     display: none;
+  }
+  #smartPasteBtn {
+    height: 30px;
+    padding: 0 9px;
+    font-size: 0.75rem;
+    flex-shrink: 0;
   }
   .viewbar {
     flex-direction: column;

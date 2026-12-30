@@ -6,6 +6,9 @@
   <meta name="description" content="Tally 个人工作看板：轻量自托管任务管理，统一跟进待办、问题与项目进度。" />
   <meta name="theme-color" content="#FFFFFF" />
   <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+  <link rel="apple-touch-icon" href="/icon-192.png" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
   <link rel="manifest" href="/manifest.json" />
   <title>Tally</title>
   <link rel="stylesheet" href="/styles.css" />
@@ -56,6 +59,11 @@
             <input id="globalSearchInput" type="search" class="search-input" placeholder="搜索" aria-label="全局搜索（含已归档）" autocomplete="off" />
             <kbd class="search-kbd mono" aria-hidden="true">/</kbd>
           </div>
+
+          <button id="smartPasteBtn" type="button" class="btn btn-secondary" title="粘贴微信聊天或零碎备忘一键整理">
+            <span id="smartPasteIconSlot" class="btn-icon" aria-hidden="true"></span>
+            <span>粘贴整理</span>
+          </button>
 
           <button id="newItemBtn" type="button" class="btn btn-primary">
             <span id="newItemIconSlot" class="btn-icon" aria-hidden="true"></span>
@@ -262,6 +270,134 @@
     </form>
   </div>
 
+  <!-- Smart Paste / Chat Ingest Modal -->
+  <div id="smartPasteSheet" class="sheet sheet-lg" role="dialog" aria-modal="true" aria-labelledby="smartPasteHeading" hidden>
+    <div class="sheet-head">
+      <div class="sp-head-left">
+        <h2 id="smartPasteHeading" class="section-heading">粘贴聊天一键整理</h2>
+        <span id="spEngineBadge" class="badge">本地规则</span>
+      </div>
+      <button id="closeSmartPasteBtn" type="button" class="btn btn-ghost icon-btn" aria-label="关闭"></button>
+    </div>
+
+    <div id="spInputStep" class="sheet-body">
+      <div class="field-group">
+        <div class="label-row">
+          <label for="spRawText" class="field-label">粘贴微信聊天记录、语音转文字或零碎备忘</label>
+          <button type="button" id="spPasteClipBtn" class="btn btn-ghost btn-xs">从剪贴板粘贴</button>
+        </div>
+        <textarea id="spRawText" class="textarea" rows="8" placeholder="例如：把客户在微信里发的几条问题反馈直接复制贴进来，自动提炼标题、来源、待办清单与链接指针…"></textarea>
+      </div>
+      <p id="spInputHint" class="helper-text">提示：在「设置 → AI 与快捷导入」填好 OpenAI 兼容接口后可自动语义提炼并关联已有项目；不配接口也能用本地规则提取链接、时间与来源。</p>
+      <div class="sheet-foot">
+        <button type="button" id="spParseRulesBtn" class="btn btn-ghost btn-sm" style="margin-right:auto;">仅用本地规则</button>
+        <button type="button" id="cancelSmartPasteBtn" class="btn btn-secondary">取消</button>
+        <button type="button" id="spParseBtn" class="btn btn-primary">一键整理</button>
+      </div>
+    </div>
+
+    <form id="spPreviewForm" class="sheet-body" hidden>
+      <div id="spStatusNote" class="status-note" hidden></div>
+
+      <div class="field-row">
+        <div class="field-group">
+          <label for="spAction" class="field-label">入库方式</label>
+          <select id="spAction" class="select">
+            <option value="create">新建卡片</option>
+            <option value="append_log">追加到已有卡片进展</option>
+          </select>
+        </div>
+        <div id="spTargetItemGroup" class="field-group" hidden>
+          <label for="spTargetItem" class="field-label">目标卡片</label>
+          <select id="spTargetItem" class="select"></select>
+        </div>
+      </div>
+
+      <div id="spCreateFields" class="sp-fields">
+        <div class="field-group">
+          <label for="spTitle" class="field-label">标题</label>
+          <input id="spTitle" type="text" class="input" maxlength="160" />
+        </div>
+
+        <div class="field-row field-row-3">
+          <div class="field-group">
+            <label for="spKind" class="field-label">类型</label>
+            <select id="spKind" class="select">
+              <option value="quick">待办</option>
+              <option value="issue">问题</option>
+              <option value="project">项目</option>
+            </select>
+          </div>
+          <div class="field-group">
+            <label for="spColumn" class="field-label">添加到列表</label>
+            <select id="spColumn" class="select"></select>
+          </div>
+          <div class="field-group">
+            <label for="spPriority" class="field-label">优先级</label>
+            <select id="spPriority" class="select">
+              <option value="1">低</option>
+              <option value="2" selected>中</option>
+              <option value="3">高</option>
+              <option value="4">紧急</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="field-row field-row-3">
+          <div class="field-group">
+            <label for="spSource" class="field-label">客户 / 来源</label>
+            <input id="spSource" type="text" class="input" placeholder="如：华东A厂" />
+          </div>
+          <div class="field-group">
+            <label for="spDueAt" class="field-label">提醒时间</label>
+            <input id="spDueAt" type="text" class="input input-mono" placeholder="YYYY-MM-DD HH:MM" />
+          </div>
+          <div class="field-group">
+            <label for="spParent" class="field-label">所属项目</label>
+            <select id="spParent" class="select"></select>
+          </div>
+        </div>
+
+        <div class="field-row">
+          <div class="field-group">
+            <label for="spPerson" class="field-label">对接人</label>
+            <input id="spPerson" type="text" class="input" placeholder="可选" />
+          </div>
+          <div class="field-group">
+            <label for="spWaitingOn" class="field-label">等待谁同步</label>
+            <input id="spWaitingOn" type="text" class="input" placeholder="可选" />
+          </div>
+        </div>
+
+        <div class="field-group">
+          <label for="spMarkdown" class="field-label">整理后的正文（Markdown）</label>
+          <textarea id="spMarkdown" class="textarea" rows="6"></textarea>
+        </div>
+
+        <div class="field-group">
+          <label for="spTags" class="field-label">标签</label>
+          <input id="spTags" type="text" class="input" placeholder="用逗号分隔" />
+        </div>
+      </div>
+
+      <div id="spAppendFields" class="field-group" hidden>
+        <label for="spLogText" class="field-label">要追加的进展摘要</label>
+        <textarea id="spLogText" class="textarea" rows="4"></textarea>
+      </div>
+
+      <div id="spRefsGroup" class="field-group" hidden>
+        <span class="field-label">自动提取的链接指针（将一并挂入卡片）</span>
+        <div id="spRefsList" class="prop-refs-wrap"></div>
+      </div>
+
+      <div class="sheet-foot">
+        <button type="button" id="spBackBtn" class="btn btn-ghost btn-sm" style="margin-right:auto;">返回修改原文</button>
+        <button type="button" id="spCancelPreviewBtn" class="btn btn-secondary">取消</button>
+        <button type="submit" id="spCommitBtn" class="btn btn-primary">确认入库</button>
+      </div>
+    </form>
+  </div>
+
   <!-- Settings Modal / Sheet -->
   <div id="settingsSheet" class="sheet sheet-lg" role="dialog" aria-modal="true" aria-labelledby="settingsHeading" hidden>
     <div class="sheet-head">
@@ -270,6 +406,7 @@
     </div>
     <div class="settings-tabs" role="tablist" aria-label="设置分组">
       <button type="button" class="tab-btn is-active" role="tab" data-stab="push">推送与早报</button>
+      <button type="button" class="tab-btn" role="tab" data-stab="ai">AI 与快捷导入</button>
       <button type="button" class="tab-btn" role="tab" data-stab="rules">提醒与链接规则</button>
       <button type="button" class="tab-btn" role="tab" data-stab="security">安全与 2FA</button>
       <button type="button" class="tab-btn" role="tab" data-stab="backup">备份与更新</button>

@@ -39,6 +39,7 @@
     list: '<line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/>',
     expand: '<polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/>',
     minimize: '<polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/>',
+    sparkles: '<path d="M12 3l1.6 4.4L18 9l-4.4 1.6L12 15l-1.6-4.4L6 9l4.4-1.6L12 3z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15z"/>',
   };
 
   function icon(name, cls = '') {
@@ -1501,6 +1502,7 @@
   /* ---------- Overlays Management ---------- */
   function hideAllSheets() {
     $('captureSheet').hidden = true;
+    $('smartPasteSheet').hidden = true;
     $('settingsSheet').hidden = true;
     $('resolveSheet').hidden = true;
     $('columnSheet').hidden = true;
@@ -1509,6 +1511,7 @@
   function syncBackdrop() {
     const anyOpen = $('itemDrawer').classList.contains('is-open')
       || !$('captureSheet').hidden
+      || !$('smartPasteSheet').hidden
       || !$('settingsSheet').hidden
       || !$('resolveSheet').hidden
       || !$('columnSheet').hidden;
@@ -2800,6 +2803,115 @@
       return;
     }
 
+    if (state.settingsTab === 'ai') {
+      const llm = s.llm || { enabled: false, base_url: 'https://api.openai.com/v1', api_key: '', model: '', custom_prompt: '' };
+      const originBase = (s.base_url || window.location.origin).replace(/\/+$/, '');
+      const shareEntryUrl = `${originBase}/?share=1&text=`;
+      body.innerHTML = `
+        <div class="settings-group">
+          <div class="settings-group-head">
+            <h3 class="settings-group-title">OpenAI 兼容接口（粘贴聊天自动整理）</h3>
+            <label class="checkbox-row"><input id="sLlmEn" type="checkbox" ${llm.enabled ? 'checked' : ''} /><span>启用 AI 整理</span></label>
+          </div>
+          <p class="helper-text">支持任何兼容 OpenAI <code>/chat/completions</code> 协议的服务（DeepSeek、Kimi、通义千问、OpenAI、本地 Ollama 等）。关闭或未配置时自动使用本地规则提取链接与时间。</p>
+          <div class="llm-presets">
+            <button type="button" class="btn btn-secondary btn-xs" data-llm-preset="deepseek">DeepSeek</button>
+            <button type="button" class="btn btn-secondary btn-xs" data-llm-preset="moonshot">Kimi (Moonshot)</button>
+            <button type="button" class="btn btn-secondary btn-xs" data-llm-preset="openai">OpenAI</button>
+            <button type="button" class="btn btn-secondary btn-xs" data-llm-preset="ollama">Ollama 本地</button>
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="sLlmBase">API Base URL</label>
+            <input id="sLlmBase" type="url" class="input input-mono" value="${esc(llm.base_url || 'https://api.openai.com/v1')}" placeholder="https://api.deepseek.com/v1" />
+          </div>
+          <div class="field-row">
+            <div class="field-group">
+              <label class="field-label" for="sLlmKey">API Key</label>
+              <input id="sLlmKey" type="password" class="input input-mono" value="${esc(llm.api_key || '')}" placeholder="sk-..." />
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="sLlmModel">模型名称 (Model)</label>
+              <input id="sLlmModel" type="text" class="input input-mono" value="${esc(llm.model || '')}" placeholder="例如：deepseek-chat / gpt-4o-mini" />
+            </div>
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="sLlmPrompt">自定义整理规则（可选）</label>
+            <textarea id="sLlmPrompt" class="textarea" rows="3" placeholder="例如：含“停线/报错”默认设为紧急问题；群名带“华东”的来源填华东A厂；正文用要点+待办清单输出。">${esc(llm.custom_prompt || '')}</textarea>
+          </div>
+          <div id="llmTestResult"></div>
+        </div>
+
+        <div class="settings-group">
+          <h3 class="settings-group-title">手机端 PWA 快捷导入（安卓 / iOS）</h3>
+          <div class="pwa-share-box">
+            <p class="helper-text"><strong>Android（Chrome / Edge）：</strong>将 Tally「添加到主屏幕 / 安装应用」后，Tally 会自动出现在系统「分享」菜单中；在微信或浏览器选中文字/链接点分享 → 选 <strong>Tally</strong>，即可直达「粘贴整理」弹窗。长按桌面图标也支持快捷入口。</p>
+            <p class="helper-text"><strong>iOS 快捷指令：</strong>新建快捷指令 → 获取剪贴板 → URL 编码 → 打开下方链接拼上编码文本，即可 1 键把微信复制内容送入整理弹窗：</p>
+            <div class="pwa-share-url">
+              <input id="sShareUrl" type="text" class="input input-mono" readonly value="${esc(shareEntryUrl)}" />
+              <button type="button" id="sCopyShareUrlBtn" class="btn btn-secondary btn-sm">复制</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="sheet-foot">
+          <button type="button" id="sTestLlmBtn" class="btn btn-secondary">测试连接</button>
+          <button type="button" id="sSaveLlmBtn" class="btn btn-primary">保存 AI 设置</button>
+        </div>`;
+
+      const presets = {
+        deepseek: { base: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
+        moonshot: { base: 'https://api.moonshot.cn/v1', model: 'moonshot-v1-8k' },
+        openai: { base: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+        ollama: { base: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:7b' },
+      };
+      body.querySelectorAll('[data-llm-preset]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const p = presets[btn.dataset.llmPreset];
+          if (!p) return;
+          $('sLlmBase').value = p.base;
+          $('sLlmModel').value = p.model;
+          $('sLlmEn').checked = true;
+          if (btn.dataset.llmPreset === 'ollama' && !$('sLlmKey').value.trim()) {
+            $('sLlmKey').value = 'ollama';
+          }
+          showToast(`已填充 ${btn.textContent} 默认配置`);
+        });
+      });
+
+      const collectLLM = () => ({
+        enabled: $('sLlmEn').checked,
+        base_url: $('sLlmBase').value.trim(),
+        api_key: $('sLlmKey').value.trim(),
+        model: $('sLlmModel').value.trim(),
+        custom_prompt: $('sLlmPrompt').value.trim(),
+      });
+
+      $('sSaveLlmBtn').addEventListener('click', async () => {
+        const next = { ...s, llm: collectLLM() };
+        const res = await api('/api/settings', { method: 'PUT', body: next });
+        state.settingsData = res.settings;
+        showToast('AI 整理设置已保存');
+      });
+
+      $('sTestLlmBtn').addEventListener('click', async () => {
+        const box = $('llmTestResult');
+        box.innerHTML = '<p class="helper-text">正在测试模型接口连接…</p>';
+        try {
+          const res = await api('/api/ai/test', { method: 'POST', body: collectLLM() });
+          if (res.ok) {
+            box.innerHTML = `<div class="status-note is-ok">连接成功（${esc(res.model)} · ${res.latency_ms}ms）</div>`;
+          } else {
+            box.innerHTML = `<div class="status-note is-err">${esc(res.error || '连接失败')}</div>`;
+          }
+        } catch (err) {
+          box.innerHTML = `<div class="status-note is-err">${esc(err.message)}</div>`;
+        }
+      });
+
+      $('sCopyShareUrlBtn').addEventListener('click', () => copyText(shareEntryUrl, '已复制分享入口链接'));
+      return;
+    }
+
     if (state.settingsTab === 'rules') {
       const rules = s.custom_ref_rules || [];
       body.innerHTML = `
@@ -3087,10 +3199,213 @@
     }, 180);
   }
 
+  /* ---------- Smart Paste / Chat Ingest Sheet ---------- */
+  let smartPasteRefs = [];
+
+  function syncSmartPasteActionUI() {
+    const isAppend = $('spAction').value === 'append_log';
+    $('spTargetItemGroup').hidden = !isAppend;
+    $('spCreateFields').hidden = isAppend;
+    $('spAppendFields').hidden = !isAppend;
+    $('spCommitBtn').textContent = isAppend ? '追加进展' : '确认入库';
+  }
+
+  function populateSmartPasteSelects() {
+    const colMap = new Map((state.columns || []).map((c) => [c.id, c]));
+    const activeCols = (state.columns || []).filter((c) => !c.is_archive);
+    $('spColumn').innerHTML = activeCols.map((c) => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('');
+
+    const projects = (state.items || []).filter((it) => it.kind === 'project' && !colMap.get(it.column_id)?.is_archive);
+    $('spParent').innerHTML = '<option value="">无所属项目</option>' +
+      projects.map((p) => `<option value="${esc(p.id)}">${esc(p.id)} · ${esc(p.title)}</option>`).join('');
+
+    const activeItems = (state.items || []).filter((it) => !colMap.get(it.column_id)?.is_archive);
+    $('spTargetItem').innerHTML = activeItems.map((it) => `<option value="${esc(it.id)}">${esc(it.id)} · ${esc(it.title)}</option>`).join('');
+  }
+
+  function renderSmartPasteRefs() {
+    const grp = $('spRefsGroup');
+    const list = $('spRefsList');
+    if (!smartPasteRefs.length) {
+      grp.hidden = true;
+      list.innerHTML = '';
+      return;
+    }
+    grp.hidden = false;
+    list.innerHTML = smartPasteRefs.map((rf, idx) => `
+      <span class="prop-ref-chip">
+        <span class="prop-ref-link">${icon('link', 'icon-sm')}<span>${esc(rf.label || rf.uri)}</span></span>
+        <button type="button" class="prop-ref-act" data-sp-del-ref="${idx}" title="移除链接">${icon('x', 'icon-xs')}</button>
+      </span>`).join('');
+  }
+
+  async function openSmartPasteSheet(prefillText = '', autoParse = false) {
+    closeAllOverlays();
+    populateSmartPasteSelects();
+    smartPasteRefs = [];
+    $('spInputStep').hidden = false;
+    $('spPreviewForm').hidden = true;
+    $('spStatusNote').hidden = true;
+    $('spRawText').value = prefillText || '';
+    $('smartPasteSheet').hidden = false;
+    syncBackdrop();
+
+    // Update engine badge from settings if loaded
+    if (!state.settingsData) {
+      api('/api/settings').then((cfg) => {
+        state.settingsData = cfg;
+        updateSmartPasteBadge();
+      }).catch(() => {});
+    } else {
+      updateSmartPasteBadge();
+    }
+
+    if (prefillText && autoParse) {
+      await runSmartPasteParse('auto');
+    } else {
+      setTimeout(() => $('spRawText').focus(), 40);
+    }
+  }
+
+  function updateSmartPasteBadge() {
+    const badge = $('spEngineBadge');
+    const llm = state.settingsData?.llm;
+    if (llm && llm.enabled && llm.api_key && llm.model) {
+      badge.textContent = `AI 提炼 · ${llm.model}`;
+      badge.className = 'badge badge-teal';
+    } else {
+      badge.textContent = '本地规则';
+      badge.className = 'badge';
+    }
+  }
+
+  async function runSmartPasteParse(mode = 'auto') {
+    const raw = $('spRawText').value.trim();
+    if (!raw) {
+      showToast('请先粘贴聊天记录或文本内容');
+      $('spRawText').focus();
+      return;
+    }
+    const btn = $('spParseBtn');
+    const rulesBtn = $('spParseRulesBtn');
+    btn.disabled = true;
+    rulesBtn.disabled = true;
+    btn.textContent = '整理中…';
+    try {
+      const res = await api('/api/ai/parse-chat', {
+        method: 'POST',
+        body: { text: raw, mode },
+      });
+      populateSmartPasteSelects();
+      $('spAction').value = res.action === 'append_log' && res.target_item_id ? 'append_log' : 'create';
+      if (res.target_item_id) $('spTargetItem').value = res.target_item_id;
+      $('spTitle').value = res.title || '';
+      $('spKind').value = res.kind || 'quick';
+      if (res.column_id) $('spColumn').value = res.column_id;
+      $('spPriority').value = String(res.priority || 2);
+      $('spSource').value = res.source || '';
+      $('spDueAt').value = res.due_at || '';
+      $('spParent').value = res.parent_id || '';
+      $('spPerson').value = res.person || '';
+      $('spWaitingOn').value = res.waiting_on || '';
+      $('spMarkdown').value = res.markdown || '';
+      $('spTags').value = (res.tags || []).join(', ');
+      $('spLogText').value = res.log_text || res.title || '';
+      smartPasteRefs = Array.isArray(res.refs) ? res.refs.slice() : [];
+      renderSmartPasteRefs();
+      syncSmartPasteActionUI();
+
+      const note = $('spStatusNote');
+      if (res.warning) {
+        note.className = 'status-note is-err';
+        note.textContent = res.warning;
+        note.hidden = false;
+      } else if (res.used_llm) {
+        note.className = 'status-note is-ok';
+        note.textContent = `已由 ${res.model || 'AI'} 自动提炼完成，可微调后点「确认入库」。`;
+        note.hidden = false;
+      } else {
+        note.className = 'status-note is-ok';
+        note.textContent = '已按本地规则完成清洗与字段提取，可微调后点「确认入库」。';
+        note.hidden = false;
+      }
+
+      $('spInputStep').hidden = true;
+      $('spPreviewForm').hidden = false;
+    } catch (err) {
+      showToast('整理失败：' + err.message);
+    } finally {
+      btn.disabled = false;
+      rulesBtn.disabled = false;
+      btn.textContent = '一键整理';
+    }
+  }
+
+  async function commitSmartPaste(e) {
+    e.preventDefault();
+    const action = $('spAction').value;
+    const btn = $('spCommitBtn');
+    btn.disabled = true;
+    try {
+      if (action === 'append_log') {
+        const targetId = $('spTargetItem').value;
+        const text = $('spLogText').value.trim();
+        if (!targetId || !text) {
+          showToast('请选择目标卡片并填写进展摘要');
+          return;
+        }
+        await api(`/api/items/${encodeURIComponent(targetId)}/logs`, {
+          method: 'POST',
+          body: { text, evidence: '粘贴聊天整理' },
+        });
+        for (const rf of smartPasteRefs) {
+          await api(`/api/items/${encodeURIComponent(targetId)}/refs`, { method: 'POST', body: rf }).catch(() => {});
+        }
+        closeAllOverlays();
+        await refreshAll();
+        showToast(`已追加进展到 ${targetId}`);
+      } else {
+        const title = $('spTitle').value.trim();
+        if (!title) {
+          showToast('请填写标题');
+          $('spTitle').focus();
+          return;
+        }
+        const tags = $('spTags').value.split(/[,，]/).map((t) => t.trim()).filter(Boolean);
+        const created = await api('/api/items', {
+          method: 'POST',
+          body: {
+            kind: $('spKind').value,
+            column_id: $('spColumn').value,
+            priority: Number($('spPriority').value) || 2,
+            title,
+            source: $('spSource').value.trim(),
+            due_at: $('spDueAt').value.trim(),
+            parent_id: $('spKind').value === 'project' ? '' : $('spParent').value,
+            person: $('spPerson').value.trim(),
+            waiting_on: $('spWaitingOn').value.trim(),
+            markdown: $('spMarkdown').value.trim(),
+            tags,
+            refs: smartPasteRefs,
+            evidence: '粘贴聊天整理',
+          },
+        });
+        closeAllOverlays();
+        await refreshAll();
+        showToast(`已创建 ${created.id}`);
+      }
+    } catch (err) {
+      showToast('入库失败：' + err.message);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
   /* ---------- Global Event Wiring ---------- */
   function bindEvents() {
     // Hydrate static icon slots
     $('searchIconSlot').innerHTML = icon('search', 'icon-sm');
+    $('smartPasteIconSlot').innerHTML = icon('sparkles', 'icon-sm');
     $('newItemIconSlot').innerHTML = icon('plus', 'icon-sm');
     $('settingsBtn').innerHTML = icon('settings');
     $('logoutBtn').innerHTML = icon('logout');
@@ -3103,11 +3418,49 @@
     $('drawerDeleteBtn').innerHTML = icon('trash');
     $('closeDrawerBtn').innerHTML = icon('x');
     $('closeCaptureBtn').innerHTML = icon('x');
+    $('closeSmartPasteBtn').innerHTML = icon('x');
     $('closeSettingsBtn').innerHTML = icon('x');
     $('closeResolveBtn').innerHTML = icon('x');
     $('closeColumnBtn').innerHTML = icon('x');
 
     $('themeBtn').addEventListener('click', toggleTheme);
+    $('smartPasteBtn').addEventListener('click', () => openSmartPasteSheet());
+    $('closeSmartPasteBtn').addEventListener('click', closeAllOverlays);
+    $('cancelSmartPasteBtn').addEventListener('click', closeAllOverlays);
+    $('spCancelPreviewBtn').addEventListener('click', closeAllOverlays);
+    $('spParseBtn').addEventListener('click', () => runSmartPasteParse('auto'));
+    $('spParseRulesBtn').addEventListener('click', () => runSmartPasteParse('rules'));
+    $('spBackBtn').addEventListener('click', () => {
+      $('spPreviewForm').hidden = true;
+      $('spInputStep').hidden = false;
+      $('spRawText').focus();
+    });
+    $('spAction').addEventListener('change', syncSmartPasteActionUI);
+    $('spPreviewForm').addEventListener('submit', commitSmartPaste);
+    $('spPasteClipBtn').addEventListener('click', async () => {
+      try {
+        const text = await navigator.clipboard.readText();
+        if (text) {
+          $('spRawText').value = text;
+          showToast('已粘贴剪贴板内容');
+        } else {
+          showToast('剪贴板为空');
+        }
+      } catch {
+        showToast('请直接在输入框长按或按 Ctrl+V 粘贴');
+        $('spRawText').focus();
+      }
+    });
+    $('spRefsList').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-sp-del-ref]');
+      if (!btn) return;
+      const idx = Number(btn.dataset.spDelRef);
+      if (Number.isInteger(idx) && idx >= 0 && idx < smartPasteRefs.length) {
+        smartPasteRefs.splice(idx, 1);
+        renderSmartPasteRefs();
+      }
+    });
+
     $('newItemBtn').addEventListener('click', () => openCaptureSheet());
     $('mobileFab').addEventListener('click', () => openCaptureSheet());
     $('settingsBtn').addEventListener('click', () => openSettingsSheet('push'));
@@ -3861,6 +4214,9 @@
   /* ---------- Boot ---------- */
   async function boot() {
     initTheme();
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js').catch(() => {});
+    }
     bindEvents();
     const ok = await checkAuth();
     if (!ok) return;
@@ -3872,11 +4228,26 @@
       renderUpdateBadge();
     }).catch(() => {});
 
-    // Support notification deep links: /?item=T-102
+    // Deep links: notification (?item=T-102), Android PWA Share Target / iOS Shortcut (?share=1&title=&text=&url=), PWA shortcut (?new=1)
     const params = new URLSearchParams(window.location.search);
     const openId = params.get('item');
     if (openId) {
       await openItemDrawer(openId);
+      return;
+    }
+    if (params.get('share') === '1' || params.has('text') || params.has('url')) {
+      const parts = [params.get('title'), params.get('text'), params.get('url')]
+        .map((v) => (v || '').trim())
+        .filter(Boolean);
+      const uniqueParts = [...new Set(parts)];
+      const sharedText = uniqueParts.join('\n');
+      window.history.replaceState({}, '', window.location.pathname);
+      await openSmartPasteSheet(sharedText, sharedText.length > 0);
+      return;
+    }
+    if (params.get('new') === '1') {
+      window.history.replaceState({}, '', window.location.pathname);
+      openCaptureSheet();
     }
   }
 

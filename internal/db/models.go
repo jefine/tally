@@ -1,5 +1,7 @@
 package db
 
+import "strings"
+
 // Actor identifies who initiated a request or created a log entry.
 type Actor string
 
@@ -174,12 +176,21 @@ type CustomRefRule struct {
 	Icon  string `json:"icon"`
 }
 
+type LLMConfig struct {
+	Enabled      bool   `json:"enabled"`
+	BaseURL      string `json:"base_url"`
+	APIKey       string `json:"api_key"`
+	Model        string `json:"model"`
+	CustomPrompt string `json:"custom_prompt"`
+}
+
 type AppSettings struct {
 	BaseURL              string               `json:"base_url"`
 	Telegram             TelegramConfig       `json:"telegram"`
 	WeCom                WeComConfig          `json:"wecom"`
 	DingTalk             DingTalkConfig       `json:"dingtalk"`
 	GenericWebhook       GenericWebhookConfig `json:"generic_webhook"`
+	LLM                  LLMConfig            `json:"llm"`
 	BriefingEnabled      bool                 `json:"briefing_enabled"`
 	BriefingTime         string               `json:"briefing_time"`
 	BriefingWeekdaysOnly bool                 `json:"briefing_weekdays_only"`
@@ -192,6 +203,7 @@ type AppSettings struct {
 func DefaultAppSettings() AppSettings {
 	return AppSettings{
 		Telegram:             TelegramConfig{APIBase: "https://api.telegram.org"},
+		LLM:                  LLMConfig{BaseURL: "https://api.openai.com/v1"},
 		BriefingEnabled:      false,
 		BriefingTime:         "08:45",
 		BriefingWeekdaysOnly: true,
@@ -207,4 +219,11 @@ func (s AppSettings) HasAnyChannelEnabled() bool {
 		(s.WeCom.Enabled && s.WeCom.WebhookURL != "") ||
 		(s.DingTalk.Enabled && s.DingTalk.WebhookURL != "") ||
 		(s.GenericWebhook.Enabled && s.GenericWebhook.URL != "")
+}
+
+func (s AppSettings) HasLLMConfigured() bool {
+	return s.LLM.Enabled &&
+		strings.TrimSpace(s.LLM.BaseURL) != "" &&
+		strings.TrimSpace(s.LLM.APIKey) != "" &&
+		strings.TrimSpace(s.LLM.Model) != ""
 }

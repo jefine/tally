@@ -37,6 +37,13 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	cfg.DingTalk.WebhookURL = strings.TrimSpace(cfg.DingTalk.WebhookURL)
 	cfg.DingTalk.Secret = strings.TrimSpace(cfg.DingTalk.Secret)
 	cfg.GenericWebhook.URL = strings.TrimSpace(cfg.GenericWebhook.URL)
+	cfg.LLM.BaseURL = strings.TrimRight(strings.TrimSpace(cfg.LLM.BaseURL), "/")
+	if cfg.LLM.BaseURL == "" {
+		cfg.LLM.BaseURL = "https://api.openai.com/v1"
+	}
+	cfg.LLM.APIKey = strings.TrimSpace(cfg.LLM.APIKey)
+	cfg.LLM.Model = strings.TrimSpace(cfg.LLM.Model)
+	cfg.LLM.CustomPrompt = strings.TrimSpace(cfg.LLM.CustomPrompt)
 
 	cfg.BriefingTime = strings.TrimSpace(cfg.BriefingTime)
 	if cfg.BriefingTime == "" {
