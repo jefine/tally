@@ -10,7 +10,7 @@ colors:
   border-strong: "#D3D3CE"
   ink-primary: "#1F1F1E"
   ink-secondary: "#5C5C57"
-  ink-muted: "#6E6D6A"
+  ink-muted: "#595955"
   btn-primary: "#1F1F1E"
   btn-primary-hover: "#373734"
   accent-blue: "#2383E2"
@@ -25,6 +25,9 @@ colors:
   danger-tint: "#FDEBEB"
   success-ink: "#1C633D"
   success-tint: "#E8F5EE"
+  prio-low: "#8E8E89"
+  prio-high: "#D97706"
+  prio-urgent: "#DC2626"
   dark-ground: "#191919"
   dark-subtle: "#202020"
   dark-card: "#262626"
@@ -32,16 +35,28 @@ colors:
   dark-border: "#323232"
   dark-ink: "#E8E8E6"
   dark-secondary: "#A6A6A2"
-  dark-muted: "#8E8E89"
+  dark-muted: "#9E9E98"
   dark-accent: "#529CCA"
   dark-accent-ink: "#7EC0E8"
   dark-accent-tint: "#1B2D3A"
 typography:
+  display:
+    fontFamily: "IBM Plex Sans, PingFang SC, Hiragino Sans GB, Noto Sans CJK SC, Microsoft YaHei, system-ui, sans-serif"
+    fontSize: "1.75rem"
+    fontWeight: 700
+    lineHeight: 1.25
+    letterSpacing: "-0.025em"
   auth:
     fontFamily: "IBM Plex Sans, PingFang SC, Hiragino Sans GB, Noto Sans CJK SC, Microsoft YaHei, system-ui, sans-serif"
     fontSize: "1.25rem"
     fontWeight: 600
     lineHeight: 1.3
+    letterSpacing: "-0.02em"
+  brand:
+    fontFamily: "IBM Plex Sans, PingFang SC, Hiragino Sans GB, Noto Sans CJK SC, Microsoft YaHei, system-ui, sans-serif"
+    fontSize: "1.125rem"
+    fontWeight: 600
+    lineHeight: 1.2
     letterSpacing: "-0.02em"
   title:
     fontFamily: "IBM Plex Sans, PingFang SC, Hiragino Sans GB, Noto Sans CJK SC, Microsoft YaHei, system-ui, sans-serif"
@@ -49,6 +64,12 @@ typography:
     fontWeight: 700
     lineHeight: 1.35
     letterSpacing: "-0.02em"
+  subhead:
+    fontFamily: "IBM Plex Sans, PingFang SC, Hiragino Sans GB, Noto Sans CJK SC, Microsoft YaHei, system-ui, sans-serif"
+    fontSize: "0.9375rem"
+    fontWeight: 600
+    lineHeight: 1.4
+    letterSpacing: "-0.01em"
   heading:
     fontFamily: "IBM Plex Sans, PingFang SC, Hiragino Sans GB, Noto Sans CJK SC, Microsoft YaHei, system-ui, sans-serif"
     fontSize: "0.875rem"
@@ -86,7 +107,10 @@ typography:
     lineHeight: 1.35
     letterSpacing: "0em"
 rounded:
+  xxs: "2px"
+  xs: "3px"
   chip: "4px"
+  tag: "5px"
   sm: "6px"
   md: "8px"
   lg: "10px"

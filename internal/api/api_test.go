@@ -218,6 +218,10 @@ func TestAIGuardrailsAndStagingInbox(t *testing.T) {
 		{"PATCH", "/api/items/T-102", map[string]any{"resolution": "Fake"}},
 		{"PATCH", "/api/items/T-101", map[string]any{"parent_id": ""}},
 		{"PATCH", "/api/items/T-101", map[string]any{"needs_review": false}},
+		{"PATCH", "/api/items/T-101", map[string]any{"priority": 4}},
+		{"PATCH", "/api/items/T-101", map[string]any{"position": 100}},
+		{"POST", "/api/items/reorder", map[string]any{"column_id": "inbox", "item_ids": []string{"T-101"}}},
+		{"PATCH", "/api/items/T-103/refs/0", map[string]any{"label": "Hijack", "uri": "https://evil.example"}},
 		{"PATCH", "/api/items/T-101", map[string]any{"column_id": "done"}}, // quick archive forbidden
 		{"PATCH", "/api/items/T-102", map[string]any{"column_id": "done"}}, // unresolved issue archive forbidden
 		{"POST", "/api/items", map[string]any{"title": "InDone", "column_id": "done"}},

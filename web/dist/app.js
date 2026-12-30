@@ -28,6 +28,8 @@
     edit: '<path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>',
     arrowLeft: '<polyline points="15 18 9 12 15 6"/>',
     arrowRight: '<polyline points="9 18 15 12 9 6"/>',
+    arrowUp: '<polyline points="18 15 12 9 6 15"/>',
+    arrowDown: '<polyline points="6 9 12 15 18 9"/>',
     chevronDown: '<polyline points="6 9 12 15 18 9"/>',
     chevronRight: '<polyline points="9 18 15 12 9 6"/>',
     corner: '<polyline points="15 10 20 15 15 20"/><path d="M4 4v7a4 4 0 0 0 4 4h12"/>',
@@ -1323,7 +1325,7 @@
     searchSec.hidden = true;
     activeGrid.hidden = false;
     foldedGrid.hidden = false;
-    mobileTabs.hidden = false;
+    mobileTabs.hidden = isList;
     activeGrid.classList.toggle('is-list-mode', isList);
 
     const activeCols = state.columns.filter((c) => !c.is_archive && !c.is_future);
@@ -1337,12 +1339,12 @@
       byCol[cid] = sortColumnItems(byCol[cid]);
     });
 
-    // Mobile tab strip (includes active + folded columns for single-hand switching)
+    // Mobile tab strip (Board mode only, includes active + folded columns + Add Column)
     mobileTabs.innerHTML = state.columns.map((c) => {
       const cnt = (byCol[c.id] || []).length;
       const isActive = c.id === state.mobileColId;
       return `<button type="button" class="chip ${isActive ? 'is-active' : ''}" data-mobile-col="${esc(c.id)}">${esc(c.name)} <span class="chip-count mono">${cnt}</span></button>`;
-    }).join('');
+    }).join('') + `<button type="button" class="chip" data-open-add-col="1">${icon('plus', 'icon-sm')}<span>列表</span></button>`;
 
     const renderQuickAddForCol = (col) => {
       if (col.is_archive) return '';
@@ -1409,10 +1411,10 @@
         const hiddenMobile = window.innerWidth < 640 && col.id !== state.mobileColId ? 'is-mobile-hidden' : '';
         if (!isOpen) {
           return `
-            <div class="column-rail is-collapsed ${hiddenMobile}" data-drop-col="${esc(col.id)}" data-toggle-folded="${esc(col.id)}" role="button" tabindex="0" title="点击展开「${esc(col.name)}」，也可直接拖入卡片">
+            <div class="column-rail is-collapsed ${hiddenMobile}" data-drop-col="${esc(col.id)}" data-toggle-folded="${esc(col.id)}" role="button" tabindex="0" aria-label="展开「${esc(col.name)}」" title="点击展开「${esc(col.name)}」，也可直接拖入卡片">
+              <span class="rail-chevron">${icon('chevronRight', 'icon-sm')}</span>
               <span class="rail-count mono">${list.length}</span>
               <span class="rail-title">${esc(col.name)}</span>
-              <span class="rail-chevron">${icon('chevronRight', 'icon-sm')}</span>
             </div>`;
         }
         return `
@@ -1424,7 +1426,7 @@
               </div>
               <div class="column-actions" style="opacity:1;">
                 <button type="button" class="col-action-btn" data-col-rename="${esc(col.id)}" title="重命名列">${icon('edit', 'icon-sm')}</button>
-                <button type="button" class="col-action-btn" data-toggle-folded="${esc(col.id)}" title="折叠为窄栏">${icon('arrowLeft', 'icon-sm')}</button>
+                <button type="button" class="col-action-btn rail-collapse-btn" data-toggle-folded="${esc(col.id)}" title="折叠为窄栏">${icon('arrowLeft', 'icon-sm')}</button>
               </div>
             </div>
             <div class="col-cards">
@@ -1459,10 +1461,10 @@
               <span class="column-count mono">${list.length}</span>
             </div>
             <div class="column-actions">
-              ${idx > 0 ? `<button type="button" class="col-action-btn" data-col-move="left" data-col-id="${esc(col.id)}" title="上移">${icon('arrowLeft', 'icon-sm')}</button>` : ''}
-              ${idx < activeCols.length - 1 ? `<button type="button" class="col-action-btn" data-col-move="right" data-col-id="${esc(col.id)}" title="下移">${icon('arrowRight', 'icon-sm')}</button>` : ''}
-              <button type="button" class="col-action-btn" data-col-rename="${esc(col.id)}" title="重命名列">${icon('edit', 'icon-sm')}</button>
-              <button type="button" class="col-action-btn" data-col-delete="${esc(col.id)}" title="删除列">${icon('trash', 'icon-sm')}</button>
+              ${idx > 0 ? `<button type="button" class="col-action-btn" data-col-move="left" data-col-id="${esc(col.id)}" title="上移" aria-label="上移">${icon('arrowUp', 'icon-sm')}</button>` : ''}
+              ${idx < activeCols.length - 1 ? `<button type="button" class="col-action-btn" data-col-move="right" data-col-id="${esc(col.id)}" title="下移" aria-label="下移">${icon('arrowDown', 'icon-sm')}</button>` : ''}
+              <button type="button" class="col-action-btn" data-col-rename="${esc(col.id)}" title="重命名列" aria-label="重命名列">${icon('edit', 'icon-sm')}</button>
+              <button type="button" class="col-action-btn" data-col-delete="${esc(col.id)}" title="删除列" aria-label="删除列">${icon('trash', 'icon-sm')}</button>
             </div>
           </div>
           <div class="list-rows">
@@ -1470,22 +1472,24 @@
           </div>
           ${renderQuickAddForCol(col)}
         </div>`;
-    }).join('');
+    }).join('') + `
+      <div>
+        <button type="button" class="btn btn-ghost btn-sm" data-open-add-col="1">${icon('plus', 'icon-sm')}<span>添加列表</span></button>
+      </div>`;
 
     foldedGrid.innerHTML = foldedCols.map((col) => {
       const list = byCol[col.id] || [];
-      const isOpen = !!state.foldedOpen[col.id] || (window.innerWidth < 640 && col.id === state.mobileColId);
-      const hiddenMobile = window.innerWidth < 640 && col.id !== state.mobileColId ? 'display:none;' : '';
+      const isOpen = !!state.foldedOpen[col.id];
       return `
-        <div class="folded-col" data-drop-col="${esc(col.id)}" style="${hiddenMobile}">
-          <button type="button" class="folded-toggle" data-toggle-folded="${esc(col.id)}" aria-expanded="${isOpen}">
-            <span style="display:inline-flex;align-items:center;gap:6px;">
+        <div class="folded-col" data-drop-col="${esc(col.id)}">
+          <div class="folded-toggle">
+            <button type="button" data-toggle-folded="${esc(col.id)}" aria-expanded="${isOpen}" style="display:inline-flex;align-items:center;gap:6px;flex:1;background:transparent;border:none;color:inherit;font:inherit;cursor:pointer;padding:0;text-align:left;">
               ${icon(isOpen ? 'chevronDown' : 'chevronRight', 'icon-sm')}
               <strong>${esc(col.name)}</strong>
               <span class="column-count mono">${list.length}</span>
-            </span>
-            <span class="col-action-btn" data-col-rename="${esc(col.id)}" title="重命名列">${icon('edit', 'icon-sm')}</span>
-          </button>
+            </button>
+            <button type="button" class="col-action-btn" data-col-rename="${esc(col.id)}" title="重命名列" aria-label="重命名列">${icon('edit', 'icon-sm')}</button>
+          </div>
           ${isOpen ? `
             <div class="list-rows folded-list-body">
               ${list.length ? list.map((it) => renderListRow(it, { isArchived: col.is_archive })).join('') : `<div class="col-empty">暂无条目</div>`}
@@ -2561,7 +2565,9 @@
     $('capSourceGroup').hidden = kind !== 'issue';
     $('insertIssueTplBtn').hidden = kind !== 'issue';
     $('capParentGroup').hidden = kind === 'project';
-    $('capRepeat').hidden = kind !== 'quick';
+    const repGroup = $('capRepeatGroup');
+    if (repGroup) repGroup.hidden = kind !== 'quick';
+    else $('capRepeat').hidden = kind !== 'quick';
     $('capMdLabel').textContent = kind === 'quick'
       ? '描述 / 待发内容'
       : kind === 'issue'
@@ -3811,16 +3817,33 @@
       await refreshAll();
     });
 
-    // Keyboard shortcuts: / or Cmd/Ctrl+K to search, Escape to close overlays
+    // Keyboard shortcuts: / or Cmd/Ctrl+K to search, layered Escape, Enter/Space on collapsed rails
     document.addEventListener('keydown', (e) => {
-      const tag = document.activeElement?.tagName;
+      const active = document.activeElement;
+      const tag = active?.tagName;
+      const isEditing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || !!active?.isContentEditable;
+
       if ((e.key === 'k' || e.key === 'K') && (e.metaKey || e.ctrlKey)) {
         e.preventDefault();
         $('globalSearchInput').focus();
-      } else if (e.key === '/' && tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') {
+      } else if (e.key === '/' && !isEditing) {
         e.preventDefault();
         $('globalSearchInput').focus();
+      } else if ((e.key === 'Enter' || e.key === ' ') && active?.matches?.('.column-rail[data-toggle-folded]')) {
+        e.preventDefault();
+        const id = active.dataset.toggleFolded;
+        state.foldedOpen[id] = !state.foldedOpen[id];
+        renderBoard();
       } else if (e.key === 'Escape') {
+        const mdMenu = $('mdContextMenu');
+        const propPop = $('propPopover');
+        const datePop = $('datePopover');
+        if ((mdMenu && !mdMenu.hidden) || (propPop && !propPop.hidden) || (datePop && !datePop.hidden)) {
+          hideMdContextMenu();
+          closePropPopover();
+          closeDatePopover();
+          return;
+        }
         closeAllOverlays();
       }
     });

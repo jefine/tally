@@ -13,7 +13,7 @@
 <body>
   <!-- Auth Gate Overlay (shown only when 2FA or optional password is active and unauthenticated) -->
   <div id="authGate" class="auth-gate" hidden>
-    <main class="auth-card" aria-labelledby="authHeading">
+    <section class="auth-card" aria-labelledby="authHeading">
       <div class="auth-brand">
         <span class="brand-mark" aria-hidden="true"></span>
         <h1 id="authHeading" class="auth-title">Tally</h1>
@@ -35,7 +35,7 @@
         <p id="authError" class="form-error" role="alert" hidden></p>
         <button id="authSubmitBtn" type="submit" class="btn btn-primary btn-block">验证并进入</button>
       </form>
-    </main>
+    </section>
   </div>
 
   <!-- Main Application Shell -->
@@ -189,7 +189,7 @@
         <input id="capSource" type="text" class="input" maxlength="100" placeholder="例如：华东A厂 / 客户反馈 / 3号机" />
       </div>
 
-      <div class="field-row">
+      <div class="field-row field-row-3">
         <div class="field-group">
           <label for="capColSelect" class="field-label">添加到列表</label>
           <select id="capColSelect" class="select"></select>
@@ -221,13 +221,16 @@
         </div>
       </div>
 
-      <div class="field-group">
-        <label for="capDueTrigger" class="field-label">提醒时间</label>
-        <div class="field-row">
+      <div class="field-row">
+        <div class="field-group">
+          <label for="capDueTrigger" class="field-label">提醒时间</label>
           <input id="capDueAt" type="hidden" />
           <button id="capDueTrigger" type="button" class="input due-trigger-btn">
             <span id="capDueDisplay" class="due-trigger-text is-empty">选择日期与时间…</span>
           </button>
+        </div>
+        <div id="capRepeatGroup" class="field-group">
+          <label for="capRepeat" class="field-label">重复周期</label>
           <select id="capRepeat" class="select" aria-label="重复周期">
             <option value="">不重复</option>
             <option value="daily">每天</option>
@@ -253,7 +256,7 @@
 
       <div class="sheet-foot">
         <button type="button" id="clearCaptureDraftBtn" class="btn btn-ghost btn-sm" style="margin-right:auto;" hidden>清空草稿</button>
-        <button type="button" id="cancelCaptureBtn" class="btn btn-secondary">收起</button>
+        <button type="button" id="cancelCaptureBtn" class="btn btn-secondary">取消</button>
         <button type="submit" class="btn btn-primary">创建卡片</button>
       </div>
     </form>

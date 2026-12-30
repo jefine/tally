@@ -738,7 +738,7 @@ func (s *Server) handlePatchItem(w http.ResponseWriter, r *http.Request) {
 
 	// Hard AI guardrail: cannot overwrite human-authored core fields or confirm review flags.
 	if actor == db.ActorAI {
-		for _, forbidden := range []string{"title", "markdown", "kind", "resolution", "parent_id", "repeat", "needs_review"} {
+		for _, forbidden := range []string{"title", "markdown", "kind", "resolution", "parent_id", "repeat", "needs_review", "priority", "position"} {
 			if _, exists := body[forbidden]; exists {
 				writeJSON(w, http.StatusForbidden, map[string]string{
 					"error": fmt.Sprintf("AI guardrail: cannot modify %s directly; use POST /api/items/{id}/logs instead", forbidden),
@@ -1145,6 +1145,10 @@ func (s *Server) handleAppendRef(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUpdateRef(w http.ResponseWriter, r *http.Request) {
+	if ActorFromContext(r.Context()) == db.ActorAI {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "AI guardrail: AI tokens cannot overwrite existing refs"})
+		return
+	}
 	itemID := r.PathValue("id")
 	idx, err := strconv.Atoi(r.PathValue("index"))
 	if err != nil || idx < 0 {
@@ -1262,6 +1266,7 @@ func (s *Server) handleReorderItems(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid column_id"})
 		return
 	}
+	ts := clock.FormatTime(s.now())
 	tx, err := s.DB.Begin()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
@@ -1270,16 +1275,27 @@ func (s *Server) handleReorderItems(w http.ResponseWriter, r *http.Request) {
 	defer func() { _ = tx.Rollback() }()
 	for i, itemID := range body.ItemIDs {
 		pos := float64((i + 1) * 1000)
-		if _, err := tx.Exec("UPDATE items SET column_id = ?, position = ? WHERE id = ?", colID, pos, itemID); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-			return
+		var prevCol string
+		if err := tx.QueryRow("SELECT column_id FROM items WHERE id = ?", itemID).Scan(&prevCol); err != nil {
+			continue
+		}
+		if prevCol != colID {
+			if _, err := tx.Exec("UPDATE items SET column_id = ?, position = ?, updated_at = ? WHERE id = ?", colID, pos, ts, itemID); err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+				return
+			}
+		} else {
+			if _, err := tx.Exec("UPDATE items SET position = ? WHERE id = ?", pos, itemID); err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+				return
+			}
 		}
 	}
 	if err := tx.Commit(); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "updated_at": ts})
 }
 
 func (s *Server) listItems() ([]db.Item, error) {
