@@ -2446,14 +2446,23 @@ html.dark .view-btn.is-active {
 }
 
 .md-toolbar {
+  position: sticky;
+  top: -20px;
+  z-index: 6;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 2px;
-  padding: 2px 0;
-  margin-left: -6px;
-  opacity: 0.42;
+  padding: 6px 6px;
+  margin: 0 -6px 4px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  opacity: 0.85;
   transition: opacity 150ms var(--ease);
+}
+
+.drawer.is-expanded .md-toolbar {
+  top: -36px;
 }
 
 .md-editor-wrap:hover .md-toolbar,
@@ -2676,8 +2685,11 @@ html.dark .view-btn.is-active {
   margin: 12px 0 4px;
 }
 
-.md-body del {
+.md-body del,
+.md-body s,
+.md-body strike {
   color: var(--ink-muted);
+  text-decoration: line-through;
 }
 
 .md-body p {
@@ -3216,6 +3228,9 @@ html:not(.dark) .toast-undo {
     overflow: visible;
     align-items: stretch;
   }
+  .drawer.is-expanded .md-toolbar {
+    top: -20px;
+  }
   .drawer.is-expanded .drawer-side {
     padding: 16px 0 0;
     border-left: none;
@@ -3377,6 +3392,10 @@ html:not(.dark) .toast-undo {
   }
   .drawer-body {
     padding: 16px 16px 28px;
+  }
+  .md-toolbar,
+  .drawer.is-expanded .md-toolbar {
+    top: -16px;
   }
   .sheet {
     top: auto;
